@@ -760,21 +760,38 @@ mod tests {
         let dir = temp_dir("secrets");
         let bin = Path::new("/usr/local/bin/searchspool");
         let envs = vec![
-            ("SEARCHSPOOL_HTTP_TOKEN".to_string(), "s3cr3t-token-value".to_string()),
-            ("SEARCHSPOOL_SEARXNG_URL".to_string(), "http://127.0.0.1:8888".to_string()),
+            (
+                "SEARCHSPOOL_HTTP_TOKEN".to_string(),
+                "s3cr3t-token-value".to_string(),
+            ),
+            (
+                "SEARCHSPOOL_SEARXNG_URL".to_string(),
+                "http://127.0.0.1:8888".to_string(),
+            ),
         ];
-        let unit_path = install_service("systemd", &dir, bin, "127.0.0.1:8765", &dir, &envs).unwrap();
+        let unit_path =
+            install_service("systemd", &dir, bin, "127.0.0.1:8765", &dir, &envs).unwrap();
         let unit = std::fs::read_to_string(&unit_path).unwrap();
-        assert!(!unit.contains("s3cr3t-token-value"), "secret must not be in unit: {unit}");
+        assert!(
+            !unit.contains("s3cr3t-token-value"),
+            "secret must not be in unit: {unit}"
+        );
         assert!(unit.contains("EnvironmentFile="), "{unit}");
         let sec_path = dir.join(".config/searchspool/secrets.env");
         let sec = std::fs::read_to_string(&sec_path).unwrap();
-        assert!(sec.contains("SEARCHSPOOL_HTTP_TOKEN=s3cr3t-token-value"), "{sec}");
+        assert!(
+            sec.contains("SEARCHSPOOL_HTTP_TOKEN=s3cr3t-token-value"),
+            "{sec}"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&sec_path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600, "secrets.env must be 0600, got {mode:o}");
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "secrets.env must be 0600, got {mode:o}"
+            );
             let umode = std::fs::metadata(&unit_path).unwrap().permissions().mode();
             assert_eq!(umode & 0o777, 0o600, "unit must be 0600, got {umode:o}");
         }

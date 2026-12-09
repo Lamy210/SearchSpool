@@ -228,19 +228,67 @@ pub fn parse_golden(text: &str) -> Result<Vec<GoldenQuery>, String> {
 /// Hit if any result URL's host equals/ends-with an expected domain, or
 /// the URL contains any expected substring.
 pub fn golden_hit(urls: &[String], q: &GoldenQuery) -> bool {
+    // Expectations may be bare domains ("tokio.rs") or host+path prefixes
+    // ("github.com/tokio-rs"). Bare domains match the URL host (or a
+    // subdomain); slash-bearing expectations match host+path
+    // (case-insensitive), so org-scoped GitHub cases can hit.
     urls.iter().any(|u| {
         let host = crate::urlutil::domain_of(u);
-        q.expect_domains
-            .iter()
-            .any(|d| host == *d || host.ends_with(&format!(".{d}")))
-            || q.expect_contains.iter().any(|s| u.contains(s.as_str()))
+        let path = url::Url::parse(u)
+            .map(|p| p.path().to_string())
+            .unwrap_or_default();
+        let hostpath = format!("{host}{path}").to_lowercase();
+        q.expect_domains.iter().any(|d| {
+            let d = d.to_lowercase();
+            if d.contains('/') {
+                hostpath.starts_with(&d)
+            } else {
+                host == d || host.ends_with(&format!(".{d}"))
+            }
+        }) || q.expect_contains.iter().any(|s| u.contains(s.as_str()))
     })
 }
 
-pub fn version_match(results: &[crate::model::SearchResult], version: &str) -> bool {
-    results
-        .iter()
-        .any(|r| r.url.contains(version) || r.title.contains(version))
+fn contains_version(haystack: &str, version: &str) -> bool {
+    let (h, v) = (
+        haystack.to_lowercase(),
+        version.trim().trim_start_matches('v').to_lowercase(),
+    );
+    if v.is_empty() {
+        return false;
+    }
+    let mut i = 0usize;
+    while let Some(rel) = h[i..].find(&v) {
+        let s = i + rel;
+        let before_ok = s == 0
+            || !h[..s]
+                .chars()
+                .last()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false);
+        let after_ok = h[s + v.len()..]
+            .chars()
+            .next()
+            .map(|c| !c.is_ascii_digit())
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+        i = s + 1;
+    }
+    false
+}
+
+pub fn version_match(
+    results: &[crate::model::SearchResult],
+    resolved_urls: &[String],
+    version: &str,
+) -> bool {
+    results.iter().any(|r| {
+        contains_version(&r.title, version)
+            || contains_version(&r.url, version)
+            || contains_version(&r.snippet, version)
+    }) || resolved_urls.iter().any(|u| contains_version(u, version))
 }
 
 pub async fn run_bench(
@@ -248,6 +296,9 @@ pub async fn run_bench(
     live_search: Option<&str>,
     soak_secs: Option<u64>,
     golden_path: Option<&str>,
+    load_agents: Option<usize>,
+    bigdb_mb: Option<u64>,
+    task_query: Option<&str>,
 ) -> anyhow::Result<()> {
     println!("SearchSpool offline bench (deterministic, no network)");
     println!("backends: {:?}", engine.backend_names());
@@ -471,14 +522,15 @@ pub async fn run_bench(
         let mut ok = 0u64;
         let mut errors = 0u64;
         let mut hits = 0u64;
-        let mut ver_total = 0u64;
+        let mut ver_total_all = 0u64;
+        let mut backend_ok: HashMap<String, u64> = HashMap::new();
         let mut ver_hit = 0u64;
         let mut lat: Vec<f64> = Vec::new();
         for (qi, q) in queries.iter().enumerate() {
             if qi > 0 {
                 // Polite pacing: upstream engines suspend under bursts
                 // (observed live 2026-12-11: DDG engine CAPTCHA after ~70
-                // rapid queries). 300ms keeps the run sustainable.
+                // rapid queries). 500ms keeps the run sustainable.
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
             let cat = crate::model::Category::parse(Some(&q.category));
@@ -488,6 +540,9 @@ pub async fn run_bench(
                 Some(q.lang.as_str())
             };
             let t0 = Instant::now();
+            if q.doc_version.is_some() {
+                ver_total_all += 1;
+            }
             let res = engine
                 .web_search(
                     &q.query,
@@ -499,39 +554,38 @@ pub async fn run_bench(
                     q.doc_version.as_deref(),
                 )
                 .await;
-            lat.push(t0.elapsed().as_secs_f64() * 1000.0);
             match res {
                 Ok(out) => {
                     ok += 1;
-                    // Resolve redirector links (e.g. SearXNG brave /go/v1/...)
-                    // with HEAD so hit@10 judges the final destination an
-                    // agent would land on.
-                    let urls: Vec<String> = {
-                        let client = reqwest::Client::builder()
-                            .timeout(std::time::Duration::from_secs(5))
-                            .build()
-                            .unwrap_or_default();
-                        let mut v = Vec::new();
-                        for r in &out.results {
-                            let final_url = match client.head(&r.url).send().await {
-                                Ok(resp) => resp.url().to_string(),
-                                Err(_) => r.url.clone(),
-                            };
-                            v.push(final_url);
+                    for tr in &out.backend_trace {
+                        if let Some(name) = tr.split(':').next() {
+                            if tr.contains(":ok(") {
+                                *backend_ok.entry(name.to_string()).or_insert(0) += 1;
+                            }
                         }
-                        v
-                    };
+                    }
+                    // Resolve redirector links through the SSRF-guarded
+                    // fetcher (HEAD, per-hop validated) so hit@10 judges
+                    // the final destination an agent would land on.
+                    let mut urls: Vec<String> = Vec::new();
+                    for r in &out.results {
+                        match engine.resolve_url(&r.url).await {
+                            Ok(fin) => urls.push(fin),
+                            Err(_) => urls.push(r.url.clone()),
+                        }
+                    }
+                    lat.push(t0.elapsed().as_secs_f64() * 1000.0);
                     if golden_hit(&urls, q) {
                         hits += 1;
                     }
                     if let Some(v) = &q.doc_version {
-                        ver_total += 1;
-                        if version_match(&out.results, v) {
+                        if version_match(&out.results, &urls, v) {
                             ver_hit += 1;
                         }
                     }
                 }
                 Err(e) => {
+                    lat.push(t0.elapsed().as_secs_f64() * 1000.0);
                     errors += 1;
                     println!(
                         "golden FAIL {} ({:?}): {}",
@@ -542,17 +596,203 @@ pub async fn run_bench(
                 }
             }
         }
+        let backend_summary: Vec<String> = {
+            let mut v: Vec<(String, u64)> = backend_ok.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            v.into_iter().map(|(k, c)| format!("{k}={c}")).collect()
+        };
+        let hit_ok_str = if ok > 0 {
+            format!("{:.3}", hits as f64 / ok as f64)
+        } else {
+            "n/a".into()
+        };
+        let hit_all_str = format!("{:.3}", hits as f64 / queries.len().max(1) as f64);
         println!(
-            "golden: queries={} ok={} errors={} hit_at10={} version_match={}/{} latency_ms p50={:.0} p95={:.0} (all attempts, failures included in latency)",
+            "golden: queries={} ok={} errors={} hit_at10_ok={} hit_at10_all={} version_match={}/{} latency_ms p50={:.0} p95={:.0} backends_ok=[{}] (latency includes redirect resolution; failures counted in latency)",
             queries.len(),
             ok,
             errors,
-            if ok > 0 { format!("{:.3}", hits as f64 / ok as f64) } else { "n/a".into() },
+            hit_ok_str,
+            hit_all_str,
             ver_hit,
-            ver_total,
+            ver_total_all,
             percentile(lat.clone(), 50.0),
             percentile(lat, 95.0),
+            backend_summary.join(","),
         );
+    }
+
+    // 6d) Concurrent distinct-query load (30-agent shape; live backend)
+    if let Some(n_raw) = load_agents {
+        let n = n_raw.clamp(1, 64);
+        let started = Instant::now();
+        let mut futs = Vec::new();
+        for i in 0..n {
+            let e = engine.clone();
+            futs.push(async move {
+                let q = format!("tokio async runtime loadagent{i}zz");
+                let t0 = Instant::now();
+                let r = e
+                    .web_search(
+                        &q,
+                        Some(8),
+                        crate::model::Category::Docs,
+                        None,
+                        crate::model::Mode::Deep,
+                        Some(500),
+                        None,
+                    )
+                    .await;
+                (t0.elapsed().as_secs_f64() * 1000.0, r.is_ok())
+            });
+        }
+        let results = futures_util::future::join_all(futs).await;
+        let wall = started.elapsed().as_secs_f64() * 1000.0;
+        let ok = results.iter().filter(|r| r.1).count();
+        let mut lat: Vec<f64> = results.iter().map(|r| r.0).collect();
+        lat.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        println!(
+            "load_agents: n={} ok={} errors={} wall_ms={:.0} p50={:.0} p95={:.0} max={:.0} (distinct cold queries, failures counted)",
+            n,
+            ok,
+            n - ok,
+            wall,
+            percentile(lat.clone(), 50.0),
+            percentile(lat.clone(), 95.0),
+            lat.last().copied().unwrap_or(0.0),
+        );
+    }
+
+    // 6e) Big-DB cold reads (file-backed cache grown to target live size)
+    if let Some(mb) = bigdb_mb {
+        let dir = std::env::temp_dir().join(format!("searchspool-bigdb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg2 = engine.cfg.clone();
+        cfg2.cache_dir = dir.clone();
+        let big = crate::engine::Engine::build(cfg2)?;
+        let text = "tokio async benchmark page body with searchable terms ".repeat(1200);
+        let target = (mb * 1024 * 1024) as i64;
+        let mut i = 0u64;
+        while big.cache().stats().live_bytes < target {
+            let url = format!("https://example.com/bigdb/{i}");
+            let canon = crate::urlutil::fetch_key(&url);
+            big.cache()
+                .put_page(&url, &canon, "BigDB", &text, text.as_bytes(), 3600);
+            i += 1;
+            if i > 200_000 {
+                break;
+            }
+        }
+        let last_url = format!("https://example.com/bigdb/{}", i.saturating_sub(1));
+        let last_canon = crate::urlutil::fetch_key(&last_url);
+        let mut cold_lat = Vec::new();
+        for _ in 0..50 {
+            big.cache().invalidate_page_l1(&last_canon);
+            let t0 = Instant::now();
+            let _ = big.cache().get_page(&last_canon);
+            cold_lat.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        let t0 = Instant::now();
+        let hits = big.cache().search_pages("tokio async benchmark", 5);
+        let fts_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let s = big.cache().stats();
+        println!(
+            "bigdb: target_mb={} pages={} live_bytes={} cold_get_p50={:.3} cold_get_p95={:.3} fts_hits={} fts_ms={:.3}",
+            mb,
+            s.pages,
+            s.live_bytes,
+            percentile(cold_lat.clone(), 50.0),
+            percentile(cold_lat.clone(), 95.0),
+            hits.len(),
+            fts_ms,
+        );
+        drop(big);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 6f) Agent task simulation: search -> fetch top hit, measured vs raw fetch
+    if let Some(q) = task_query {
+        let t0 = Instant::now();
+        match engine
+            .web_search(
+                q,
+                Some(8),
+                crate::model::Category::General,
+                None,
+                crate::model::Mode::Deep,
+                None,
+                None,
+            )
+            .await
+        {
+            Ok(out) if !out.results.is_empty() => {
+                let search_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let top_url = out.results[0].url.clone();
+                let t1 = Instant::now();
+                let fetch_res = match engine.web_fetch(&top_url, Some(q), Some(1500), None).await {
+                    Ok(f) => Ok(f),
+                    Err(e) => {
+                        // Bench-only fallback: resolve redirector links
+                        // (e.g. SearXNG brave /go/v1/...) via HEAD to the
+                        // final public URL, then fetch through the engine.
+                        let client = reqwest::Client::builder()
+                            .timeout(std::time::Duration::from_secs(10))
+                            .build()
+                            .unwrap_or_default();
+                        match client.head(&top_url).send().await {
+                            Ok(resp) => {
+                                let fin = resp.url().to_string();
+                                if fin != top_url {
+                                    engine.web_fetch(&fin, Some(q), Some(1500), None).await
+                                } else {
+                                    Err(e)
+                                }
+                            }
+                            Err(_) => Err(e),
+                        }
+                    }
+                };
+                let fetch_ms = t1.elapsed().as_secs_f64() * 1000.0;
+                match fetch_res {
+                    Ok(f) => {
+                        let task_tokens = out.tokens_est + f.tokens_est;
+                        let raw_tokens = match reqwest::Client::builder()
+                            .timeout(std::time::Duration::from_secs(15))
+                            .build()
+                        {
+                            Ok(client) => match client.get(&top_url).send().await {
+                                Ok(resp) => {
+                                    let txt = resp.text().await.unwrap_or_default();
+                                    extract::estimate_tokens(
+                                        &txt.chars().take(2_000_000).collect::<String>(),
+                                    )
+                                }
+                                Err(_) => 0,
+                            },
+                            Err(_) => 0,
+                        };
+                        let reduction = if raw_tokens > 0 {
+                            100.0 * (1.0 - task_tokens as f64 / raw_tokens as f64)
+                        } else {
+                            0.0
+                        };
+                        println!(
+                            "task: query={q:?} top={} search_ms={:.0} fetch_ms={:.0} task_tokens={} raw_html_tokens={} reduction={:.1}% total_ms={:.0}",
+                            top_url.chars().take(90).collect::<String>(),
+                            search_ms,
+                            fetch_ms,
+                            task_tokens,
+                            raw_tokens,
+                            reduction,
+                            t0.elapsed().as_secs_f64() * 1000.0,
+                        );
+                    }
+                    Err(e) => println!("task: query={q:?} fetch FAILED (counted): {e}"),
+                }
+            }
+            Ok(_) => println!("task: query={q:?} search returned no results (counted failure)"),
+            Err(e) => println!("task: query={q:?} search FAILED (counted): {e}"),
+        }
     }
 
     // 7) Optional LIVE search timing (real backend; failures counted & printed)
@@ -611,7 +851,7 @@ mod tests {
             "",
             "x",
         );
-        assert!(super::version_match(&[r], "1.75"));
+        assert!(super::version_match(&[r], &[], "1.75"));
     }
 
     #[test]

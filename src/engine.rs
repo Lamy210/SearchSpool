@@ -209,14 +209,14 @@ impl Engine {
         // the cache schema version. API KEYS ARE NEVER INCLUDED (they are
         // not identity; rotating a key must not bust the cache) and the
         // fingerprint itself is a hash hex string (safe to log/stats).
-        const CACHE_SCHEMA_VERSION: &str = "searchspool-cache-v3";
+        const CACHE_SCHEMA_VERSION: &str = "searchspool-cache-v4";
         let backend_fingerprint = {
             let mut names: Vec<String> = backends.iter().map(|b| b.name().to_string()).collect();
             names.sort();
             hash_key(&[
                 CACHE_SCHEMA_VERSION,
                 &names.join(","),
-                "api.search.brave.com,api.tavily.com,api.github.com,crates.io,lite.duckduckgo.com,html.duckduckgo.com",
+                "api.search.brave.com,api.tavily.com,api.github.com,crates.io,registry.npmjs.org,hex.pm,pypi.org,api.osv.dev,lite.duckduckgo.com,html.duckduckgo.com",
                 &cfg.backend_timeout_fast_ms.to_string(),
                 &cfg.backend_timeout_deep_ms.to_string(),
                 &cfg.search_overall_fast_ms.to_string(),
@@ -432,6 +432,13 @@ impl Engine {
         out
     }
 
+    /// Resolve a URL's final destination through the SSRF-guarded fetcher
+    /// (HEAD, redirects followed with per-hop validation). Used by the
+    /// golden bench to judge redirector links by their real destination.
+    pub async fn resolve_url(&self, url: &str) -> Result<String, String> {
+        self.fetcher.resolve_final_url(url).await
+    }
+
     pub fn backend_stats_snapshot(&self) -> std::collections::HashMap<String, BackendStat> {
         self.backend_stats.lock().unwrap().clone()
     }
@@ -442,6 +449,10 @@ impl Engine {
             .or_insert_with(|| {
                 if name.starts_with("github-api") {
                     Arc::new(TokenBucket::new(10.0 / 60.0, 10.0)) // unauthenticated search: ~10/min
+                } else if name.starts_with("crates-api") {
+                    Arc::new(TokenBucket::new(1.0, 1.0)) // crates.io data-access policy: max 1 req/sec
+                } else if name.starts_with("hex-api") {
+                    Arc::new(TokenBucket::new(100.0 / 60.0, 20.0)) // unauthenticated: 100/min/IP
                 } else if serialized {
                     Arc::new(TokenBucket::new(0.8, 1.0))
                 } else {
@@ -558,7 +569,8 @@ impl Engine {
         mode: Mode,
         category: Category,
     ) -> Result<(Vec<Vec<SearchResult>>, Vec<String>), String> {
-        let category_backend_ok = mode == Mode::Deep
+        let category_backend_ok = !self.cfg.disable_category_backends
+            && mode == Mode::Deep
             && ((category == Category::Github && self.github_backend.is_some())
                 || (category == Category::Packages && self.crates_backend.is_some()));
         if self.backends.is_empty() && !category_backend_ok {
@@ -622,12 +634,12 @@ impl Engine {
                 let mut parallel_all: Vec<Arc<dyn SearchBackend>> =
                     parallel.iter().map(|b| (*b).clone()).collect();
                 match category {
-                    Category::Github => {
+                    Category::Github if !self.cfg.disable_category_backends => {
                         if let Some(b) = &self.github_backend {
                             parallel_all.push(b.clone());
                         }
                     }
-                    Category::Packages => {
+                    Category::Packages if !self.cfg.disable_category_backends => {
                         for b in [
                             &self.crates_backend,
                             &self.npm_backend,
@@ -679,7 +691,12 @@ impl Engine {
                             // slow backends cannot change the fused top-count
                             // enough to justify their latency (reviewed tradeoff,
                             // trace records the exit).
-                            if successes >= 2 && total_hits >= count.saturating_mul(2) {
+                            let early_exit_allowed =
+                                !matches!(category, Category::Github | Category::Packages);
+                            if early_exit_allowed
+                                && successes >= 2
+                                && total_hits >= count.saturating_mul(2)
+                            {
                                 trace.push("deep_early_exit".into());
                                 break;
                             }

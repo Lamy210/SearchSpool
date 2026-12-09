@@ -370,6 +370,12 @@ impl SearchCache {
         .ok()
     }
 
+    pub fn delete_alias(&self, requested: &str) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute("DELETE FROM aliases WHERE requested=?1", params![requested]);
+        }
+    }
+
     pub fn put_alias(&self, requested: &str, final_c: &str) {
         if let Ok(conn) = self.db.lock() {
             let _ = conn.execute(
@@ -533,27 +539,44 @@ impl SearchCache {
                     "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6 WHERE canonical=?3",
                     params![now, now + ttl_secs, canonical, etag, last_modified, provider],
                 );
-                if let Some((v, _)) = self.l1_page.get(canonical) {
+                // Release the DB lock BEFORE re-reading the row (the mutex
+                // is not reentrant — querying under the held lock deadlocks).
+                drop(conn);
+                if let Some(fresh) = self.query_page_row(canonical, false) {
                     self.l1_page
-                        .insert(canonical.to_string(), (v, now + ttl_secs));
+                        .insert(canonical.to_string(), (fresh, now + ttl_secs));
                 }
                 return;
             }
             // Page row + FTS update atomically (a crash must not leave an
             // FTS entry pointing at a missing/replaced page).
             if let Ok(tx) = conn.transaction() {
-                let _ = tx.execute(
+                let mut failed = false;
+                if let Err(e) = tx.execute(
                     "INSERT OR REPLACE INTO pages(canonical,url,title,text_zstd,raw_hash,fetched_at,expires_at,etag,last_modified,provider) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                     params![canonical, url, title, comp, raw_hash, now, now + ttl_secs, etag, last_modified, provider],
-                );
-                let _ = tx.execute(
+                ) {
+                    tracing::warn!("page cache INSERT failed: {e}");
+                    failed = true;
+                }
+                if let Err(e) = tx.execute(
                     "DELETE FROM pages_fts WHERE canonical=?1",
                     params![canonical],
-                );
-                let _ = tx.execute(
+                ) {
+                    tracing::warn!("page cache FTS delete failed: {e}");
+                    failed = true;
+                }
+                if let Err(e) = tx.execute(
                     "INSERT INTO pages_fts(canonical,title,text) VALUES(?1,?2,?3)",
                     params![canonical, title, text],
-                );
+                ) {
+                    tracing::warn!("page cache FTS insert failed: {e}");
+                    failed = true;
+                }
+                if failed {
+                    let _ = tx.rollback();
+                    return;
+                }
                 if let Err(e) = tx.commit() {
                     tracing::warn!("page cache transaction commit failed: {e}");
                 }
@@ -634,6 +657,10 @@ impl SearchCache {
                 params![now],
             );
             let _ = conn.execute("DELETE FROM searches WHERE expires_at<=?1", params![now]);
+            let _ = conn.execute(
+                "DELETE FROM aliases WHERE final IN (SELECT canonical FROM pages WHERE expires_at<=?1)",
+                params![now],
+            );
             let _ = conn.execute("DELETE FROM pages WHERE expires_at<=?1", params![now]);
         }
         self.l1_search.invalidate_all();

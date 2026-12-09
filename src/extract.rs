@@ -401,8 +401,12 @@ fn collect_text_iterative(node: Ref, out: &mut String) {
                 out.push(' ');
             }
             Node::Element(el) => {
-                if el.name.local.to_string().eq_ignore_ascii_case("br") {
+                let nm = el.name.local.to_string().to_ascii_lowercase();
+                if nm == "br" {
                     out.push('\n');
+                    continue;
+                }
+                if SKIP_TAGS.contains(&nm.as_str()) {
                     continue;
                 }
                 let mut kids: Vec<Ref> = n.children().collect();
@@ -430,6 +434,10 @@ fn collect_text(node: Ref, out: &mut String, depth: usize) {
 }
 
 fn walk_table(node: Ref, base: &str, out: &mut String, depth: usize) {
+    if depth > MAX_WALK_DEPTH {
+        collect_text_iterative(node, out);
+        return;
+    }
     for c in node.children() {
         match c.value() {
             Node::Element(e) if e.name.local.to_string().eq_ignore_ascii_case("tr") => {

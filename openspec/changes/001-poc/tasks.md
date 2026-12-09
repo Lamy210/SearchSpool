@@ -7,10 +7,10 @@
 - [x] Backends: SearXNG, Brave, DDG (opt-in/serialized); typed errors
 - [x] Ranking: RRF + signals + SimHash/Jaccard + MMR + domain cap; local FTS list
 - [x] Cache: SQLite WAL + zstd + BLAKE3 keys + FTS5 trigram; Moka L1; singleflight; batch search
-- [x] MCP tools (4) + instructions; stdio smoke verified (tools/list = 2,639 chars)
+- [x] MCP tools (4) + instructions; stdio smoke verified (tools/list = 2,866 chars)
 - [x] Streamable HTTP (--features http) with Host/Origin/token guards; smoke verified (evil Host → 403)
 - [x] CLI (serve/search/fetch/bench/cache-stats/prune); offline bench recorded in `docs/benchmark.md`
-- [x] Tests: 27 unit + 5 integration green (updated post-review); clippy -D warnings clean; fmt clean
+- [x] Tests: 37 unit + 11 integration green (updated post-review); clippy -D warnings clean; fmt clean
 - [x] Independent review loop (reviewer subagent) — see PR description for findings/fixes
 - [ ] Live fast-search P95 vs real SearXNG (P1, needs user instance)
 - [ ] Golden-set web nDCG + ja stratum (P1)

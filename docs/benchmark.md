@@ -37,11 +37,10 @@ synthetic_ndcg@10: single_backend=0.591 rrf_fused=0.691 ratio=1.169
 fts_search_ms=0.17-0.24 hits=1
 cache_stats: pages=1 searches=31 db_bytes=49152
 binary: 11 MB · idle RSS ~10 MB (ps, stdio, no backends) · --version 0.011 s
-tests: 36 unit + 9 integration (mock SearXNG/HTTP server) — all pass
+tests: 37 unit + 11 integration (mock SearXNG/HTTP server) — all pass
        cargo audit: clean (313+ deps scanned, 2026-12-10)
        clippy -D warnings clean (both feature sets); cargo fmt clean
-tools/list total definitions: 2,639 chars (pre-P0/P1 params; doc_version
-       added 2 params since — re-measured at release)
+tools/list total definitions: 2,866 chars (measured via tools/list)
 
 $ searchspool bench --live-search "tokio async runtime"   # DDG opt-in env
 live_search: elapsed_ms=1568.7 FAILED (counted): ddg-unofficial: blocked

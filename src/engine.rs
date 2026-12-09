@@ -339,7 +339,9 @@ impl Engine {
         let started = Instant::now();
         let search_budget = call_deadline.saturating_duration_since(Instant::now());
         if search_budget.is_zero() {
-            self.record_stat(&name, false, started.elapsed().as_secs_f64() * 1000.0);
+            // Record total wait (incl. gate) — started.elapsed() alone would
+            // be ~0 and poison the EWMA toward "fast" (review LOW).
+            self.record_stat(&name, false, gate_started.elapsed().as_secs_f64() * 1000.0);
             return (name, Err(BackendError::Timeout), false);
         }
         let result = tokio::time::timeout(search_budget, b.search(query, count, lang)).await;
@@ -432,7 +434,7 @@ impl Engine {
                     let l = lang.to_string();
                     // Deep mode over-requests 2x per backend so the early-exit
                     // threshold below is reachable with 2-3 backends.
-                    let deep_count = (count * 2).clamp(1, 50);
+                    let deep_count = (count * 2).clamp(1, 20); // per-backend ceilings (Brave documents max 20)
                     futs.push(async move {
                         engine
                             .call_backend(b, &q, deep_count, &l, per_backend, deadline)
@@ -871,19 +873,30 @@ impl Engine {
                             put_cache.put_page_full(&crate::cache::PagePut { url: &f_url, canonical: &f_canon, title: &f_title, text: &f_text, raw: &raw_body, ttl_secs: ttl, etag: etag.as_deref(), last_modified: lm.as_deref(), provider: "web_fetch" });
                             if f_canon != req_canon {
                                 put_cache.put_alias(&req_canon, &f_canon);
+                            } else {
+                                // Direct fetch: any stale redirect alias for
+                                // this URL is now wrong (review MEDIUM-R2-2).
+                                put_cache.delete_alias(&req_canon);
                             }
+                            put_cache.enforce_capacity(cache_max);
                         })
                         .await;
                         if let Err(e) = join {
                             tracing::warn!("page cache write task failed: {e}");
                         }
-                        cache.enforce_capacity(cache_max);
                     }
                     Ok(FetchedData { title, text, final_url, from_cache: false })
                 }
             });
             let arc = match tokio::time::timeout(overall, call).await {
-                Ok(r) => r?,
+                Ok(Ok(a)) => a,
+                // Extraction-timeout sentinel reaches only the leader itself
+                // (followers promote): surface a clear message, not the
+                // internal sentinel text (review MEDIUM-R2-1).
+                Ok(Err(e)) if e == crate::singleflight::LEADER_CANCELLED => {
+                    return Err("extraction timed out; the page may be pathological — retry".into());
+                }
+                Ok(Err(e)) => return Err(e),
                 Err(_) => return Err("fetch timed out (overall deadline)".into()),
             };
             (*arc).clone()

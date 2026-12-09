@@ -486,7 +486,7 @@ impl Fetcher {
                     .expected_canonical
                     .as_deref()
                     .map(|exp| crate::urlutil::canonicalize(current.as_str()) == exp)
-                    .unwrap_or(true);
+                    .unwrap_or(false); // no expected canonical: never send validators
                 if hop_matches {
                     if let Some(et) = &v.etag {
                         if !et.is_empty() {
@@ -643,21 +643,28 @@ impl Fetcher {
                 Err(_) => true,
             };
         }
-        // Re-check cache as leader (LOW-7 race window).
-        {
-            let cache = self.robots_cache.lock().unwrap();
-            if let Some((rules, fetched_at)) = cache.get(&origin) {
-                if fetched_at.elapsed() < Duration::from_secs(3600) {
-                    return rules.is_allowed(url.path());
-                }
-            }
-        }
+        // Guard created BEFORE the cache recheck: every leader exit path
+        // must finish/remove the cell, or the origin wedges forever
+        // (review HIGH-R2-1 — returning here previously leaked the cell).
         let guard = RobotsGuard {
             map: Some(self.robots_flight.clone()),
             key: Some(origin.clone()),
             cell: cell.clone(),
             finished: false,
         };
+        // Re-check cache as leader (LOW-7 race window).
+        {
+            let cache = self.robots_cache.lock().unwrap();
+            if let Some((rules, fetched_at)) = cache.get(&origin) {
+                if fetched_at.elapsed() < Duration::from_secs(3600) {
+                    let allowed = rules.is_allowed(url.path());
+                    let rules = rules.clone();
+                    drop(cache);
+                    guard.finish(rules);
+                    return allowed;
+                }
+            }
+        }
         // Fetch robots.txt through the same SSRF-safe path (capped 512 KiB),
         // bounded by min(parent deadline, 5s). Success-only enforcement
         // (fail-open on fetch failure) is the documented PoC deviation
@@ -677,6 +684,9 @@ impl Fetcher {
         .await
         {
             Ok(f) if !f.not_modified => (parse_robots(&String::from_utf8_lossy(&f.body)), true),
+            // 404 robots.txt is a definitive allow-all (RFC 9309): cacheable.
+            // (Our fetch layer surfaces it as this exact internal error.)
+            Err(e) if e == "upstream HTTP 404" => (RobotsRules::default(), true),
             _ => (RobotsRules::default(), false),
         };
         let allowed = parsed.is_allowed(url.path());

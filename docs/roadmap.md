@@ -29,8 +29,8 @@ Detail and evidence mapping: `docs/requirements.md`.
 - ⚠ Live SearXNG+Brave+Tavily latency (fast P95 vs 2s target; deadlines may move with data)
 - ❌ Cold-cache behaviour at 100MB+ DB scale; 24h soak; working-set RSS under load
 - 🟡 Tavily live verification (needs a key); Mojeek/Exa backends ❌
-- ❌ Deep-mode early-exit dedicated mock test; pool-hit instrumentation
-- Security follow-ups: parse depth guard, charset-aware decode, redirect-target robots on cache hits already covered; `Cache-Control: no-store` on redirects
+- ✅ Deep-mode early-exit traced mock test (this PR); pool-hit instrumentation ❌
+- Security follow-ups: charset-aware decode (Shift_JIS etc. currently lossy), dom_smoothie internals on ≤100-deep pages, redirect-target robots on cache hits already covered
 
 ## P2 — routing, languages, distribution, profiling
 

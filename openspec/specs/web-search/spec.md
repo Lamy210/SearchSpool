@@ -66,7 +66,7 @@ on singleflight SHALL NOT consume leader slots.
 Fast mode SHALL order legitimate backends by learned success rate and
 EWMA latency (serialized backends always last). Deep mode SHALL be able
 to terminate early once at least two backends succeeded and at least
-4x the requested count of hits has been collected; the exit SHALL be
+2x the requested count of hits has been collected (backends are asked for 2x each, clamped to per-backend ceilings); the exit SHALL be
 recorded in the backend trace.
 
 ### Requirement: Query router and version-specific search

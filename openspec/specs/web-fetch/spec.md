@@ -59,8 +59,9 @@ Each fetch SHALL have one overall deadline spanning DNS (bounded by
 min(5s, remaining)), robots.txt fetching (a slice of the same deadline,
 never a fresh one), every redirect hop (per-request timeout =
 remaining, recomputed after DNS) and the body-read loop (checked per
-chunk). Extraction and cache writes SHALL run with wall-clock timeouts
-in blocking tasks.
+chunk). Extraction SHALL run with a wall-clock timeout in a blocking task;
+cache writes SHALL be awaited off-reactor (bounded by SQLite busy_timeout
+and the overall fetch deadline) before the flight releases.
 
 ### Requirement: SSRF-preserving connection pooling
 

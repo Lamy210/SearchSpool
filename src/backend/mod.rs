@@ -1,7 +1,12 @@
 pub mod brave;
 pub mod crates;
 pub mod ddg;
+pub mod hex;
 pub mod github;
+pub mod hex;
+pub mod npm;
+pub mod osv;
+pub mod pypi;
 pub mod searxng;
 pub mod tavily;
 

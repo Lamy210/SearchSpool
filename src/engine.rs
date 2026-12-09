@@ -88,6 +88,10 @@ pub struct Engine {
     /// Category-scoped official API backends (deep mode only, by category).
     github_backend: Option<Arc<dyn SearchBackend>>,
     crates_backend: Option<Arc<dyn SearchBackend>>,
+    npm_backend: Option<Arc<dyn SearchBackend>>,
+    hex_backend: Option<Arc<dyn SearchBackend>>,
+    pypi_backend: Option<Arc<dyn SearchBackend>>,
+    osv_backend: Option<Arc<dyn SearchBackend>>,
     cache: Arc<SearchCache>,
     flight: SingleFlight<String, Vec<SearchResult>>,
     fetch_flight: SingleFlight<String, FetchedData>,

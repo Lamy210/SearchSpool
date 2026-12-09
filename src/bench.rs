@@ -124,7 +124,10 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
     )
 }
 
-pub async fn run_bench(engine: std::sync::Arc<Engine>) -> anyhow::Result<()> {
+pub async fn run_bench(
+    engine: std::sync::Arc<Engine>,
+    live_search: Option<&str>,
+) -> anyhow::Result<()> {
     println!("SearchSpool offline bench (deterministic, no network)");
     println!("backends: {:?}", engine.backend_names());
 
@@ -173,7 +176,7 @@ pub async fn run_bench(engine: std::sync::Arc<Engine>) -> anyhow::Result<()> {
     );
 
     // 3) Search cache-hit latency via engine with seeded search entry:
-    let key = crate::cache::hash_key(&["tokio async", "", "general", "8", "fast"]);
+    let key = engine.cache_key("tokio async", "", Category::General, 8, Mode::Fast, None);
     let seeded = vec![SearchResult::new(
         "https://example.com/tokio",
         "Tokio",
@@ -192,6 +195,7 @@ pub async fn run_bench(engine: std::sync::Arc<Engine>) -> anyhow::Result<()> {
                 None,
                 Mode::Fast,
                 Some(1500),
+                None,
             )
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -215,6 +219,7 @@ pub async fn run_bench(engine: std::sync::Arc<Engine>) -> anyhow::Result<()> {
             None,
             Mode::Fast,
             Some(1500),
+            None,
         )
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
@@ -223,6 +228,65 @@ pub async fn run_bench(engine: std::sync::Arc<Engine>) -> anyhow::Result<()> {
         t.elapsed().as_secs_f64() * 1000.0,
         results.iter().filter(|r| r.is_ok()).count(),
         30
+    );
+
+    // 4b) Cold L2 path: invalidate L1 before every read (SQLite + zstd each time)
+    let mut cold_lat = Vec::new();
+    for _ in 0..50 {
+        engine.cache().invalidate_page_l1(&canon);
+        let t = Instant::now();
+        assert!(engine.cache().get_page(&canon).is_some());
+        cold_lat.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    println!(
+        "cache_page_cold_l2_ms: p50={:.3} p95={:.3} (n=50, L1 invalidated each read)",
+        percentile(cold_lat.clone(), 50.0),
+        percentile(cold_lat.clone(), 95.0)
+    );
+
+    // 4c) 30 DISTINCT cached queries (30-agent distinct-work shape, all hits)
+    let distinct: Vec<String> = (0..30)
+        .map(|i| format!("tokio async bench query {i}"))
+        .collect();
+    for q in &distinct {
+        let k = engine.cache_key(q, "", Category::General, 8, Mode::Fast, None);
+        engine.cache().put_search(&k, &seeded, 3600);
+    }
+    let t = Instant::now();
+    let results = engine
+        .batch_search(
+            &distinct,
+            Some(8),
+            Category::General,
+            None,
+            Mode::Fast,
+            Some(1500),
+            None,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    println!(
+        "batch30_distinct_cache_ms={:.1} ok={}/{}",
+        t.elapsed().as_secs_f64() * 1000.0,
+        results.iter().filter(|r| r.is_ok()).count(),
+        30
+    );
+
+    // 4d) Japanese extraction fixture (ja stratum smoke: main text retained,
+    // query-relevant ja sentences selected under budget)
+    let ja_html = "<html><head><title>Rust非同期入門</title></head><body><nav>メニュー</nav><article><h1>Rustの非同期処理</h1><p>TokioはRustの非同期ランタイムであり、ネットワーク処理を高速に実行できます。非同期処理により、多くのタスクを並行して実行できます。</p><p>料理のレシピは別ページをご覧ください。パスタを茹でる時間は十分に確保してください。</p><pre>#[tokio::main]\nasync fn main() {}</pre></article></body></html>";
+    let ja_ex = extract::extract_html(ja_html, "https://example.com/ja");
+    let ja_hits = extract::relevance_extract(&ja_ex.text, "Rust 非同期処理 Tokio", 120);
+    println!(
+        "ja_extraction: raw_tokens={} extracted_tokens={} ja_hits_tokens={} retained={}",
+        extract::estimate_tokens(ja_html),
+        extract::estimate_tokens(&ja_ex.text),
+        extract::estimate_tokens(&ja_hits),
+        ja_hits.contains("非同期")
+    );
+    assert!(
+        ja_hits.contains("非同期"),
+        "ja relevant sentences must be retained: {ja_hits}"
     );
 
     // 5) Ranking quality on synthetic golden set
@@ -237,6 +301,25 @@ pub async fn run_bench(engine: std::sync::Arc<Engine>) -> anyhow::Result<()> {
         t.elapsed().as_secs_f64() * 1000.0,
         hits.len()
     );
+
+    // 7) Optional LIVE search timing (real backend; failures counted & printed)
+    if let Some(q) = live_search {
+        let t = Instant::now();
+        match engine.web_search(q, Some(8), Category::General, None, Mode::Deep, None, None).await {
+            Ok(out) => println!(
+                "live_search: query={q:?} elapsed_ms={:.1} cache_hit={} results={} tokens~{} trace={:?}",
+                t.elapsed().as_secs_f64() * 1000.0,
+                out.cache_hit,
+                out.results.len(),
+                out.tokens_est,
+                out.backend_trace
+            ),
+            Err(e) => println!(
+                "live_search: query={q:?} elapsed_ms={:.1} FAILED (counted): {e}",
+                t.elapsed().as_secs_f64() * 1000.0
+            ),
+        }
+    }
 
     let s = engine.stats();
     println!(

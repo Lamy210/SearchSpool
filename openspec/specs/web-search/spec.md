@@ -52,3 +52,39 @@ format_disabled, auth_failed, timeout, parse_error, transport_error,
 empty). Agent-visible errors SHALL NOT contain upstream response bodies
 or secrets. When all backends fail, the error SHALL name each backend’s
 failure kind. Failed requests SHALL count as failures in benchmarks.
+
+### Requirement: Concurrency gates and backpressure (ADR-0007)
+
+Concurrent search leaders SHALL be bounded (`search_concurrency`), each
+backend SHALL have its own concurrency gate (serialized backends: 1),
+and queue waits SHALL be deadline-bounded with a retryable
+backpressure error instead of unbounded task pile-up. Followers waiting
+on singleflight SHALL NOT consume leader slots.
+
+### Requirement: Adaptive ordering and early termination
+
+Fast mode SHALL order legitimate backends by learned success rate and
+EWMA latency (serialized backends always last). Deep mode SHALL be able
+to terminate early once at least two backends succeeded and at least
+4x the requested count of hits has been collected; the exit SHALL be
+recorded in the backend trace.
+
+### Requirement: Query router and version-specific search
+
+When the caller category is `general`, the engine SHALL infer a
+category from the query (GitHub/Papers/Packages/Docs signals) and from
+an explicit `doc_version`. An explicit `doc_version` SHALL boost
+results whose title/URL contain that version and penalize results with
+a different major version.
+
+### Requirement: Hard input limits
+
+Queries longer than `max_query_chars` (default 1000), batches over 32
+queries, and URLs longer than `max_url_chars` (default 4096) SHALL be
+refused with errors, never silently truncated. Caller token budgets
+SHALL be clamped (search <= 8000, fetch <= 12000).
+
+### Requirement: Provider fingerprint in search cache keys
+
+Search cache keys SHALL include a fingerprint of the configured backend
+set so results are never served across backend configurations.

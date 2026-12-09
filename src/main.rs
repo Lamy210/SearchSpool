@@ -35,6 +35,8 @@ enum Cmd {
         lang: Option<String>,
         #[arg(long)]
         mode: Option<String>,
+        #[arg(long = "doc-version")]
+        doc_version: Option<String>,
     },
     /// One-shot fetch (prints extracted, budget-trimmed text)
     Fetch {
@@ -44,8 +46,11 @@ enum Cmd {
         #[arg(long)]
         max_tokens: Option<usize>,
     },
-    /// Offline benchmark harness (no network)
-    Bench,
+    /// Offline benchmark harness (no network unless --live-search is given)
+    Bench {
+        #[arg(long = "live-search")]
+        live_search: Option<String>,
+    },
     /// Cache statistics
     CacheStats,
     /// Delete expired cache + search entries
@@ -89,6 +94,7 @@ async fn main() -> anyhow::Result<()> {
             category,
             lang,
             mode,
+            doc_version,
         } => {
             let engine = Engine::build(cfg)?;
             let q = query.join(" ");
@@ -100,6 +106,7 @@ async fn main() -> anyhow::Result<()> {
                     lang.as_deref(),
                     Mode::parse(mode.as_deref()),
                     None,
+                    doc_version.as_deref(),
                 )
                 .await
                 .map_err(|e| anyhow::anyhow!(e))?;
@@ -124,13 +131,13 @@ async fn main() -> anyhow::Result<()> {
             );
             println!("{}", out.text);
         }
-        Cmd::Bench => {
+        Cmd::Bench { live_search } => {
             // Isolated throwaway cache so bench never pollutes the real one.
             let mut cfg = cfg;
             cfg.cache_dir =
                 std::env::temp_dir().join(format!("searchspool-bench-{}", std::process::id()));
             let engine = Engine::build_in_memory(cfg)?;
-            searchspool::bench::run_bench(engine).await?;
+            searchspool::bench::run_bench(engine, live_search.as_deref()).await?;
         }
         Cmd::CacheStats => {
             let engine = Engine::build(cfg)?;

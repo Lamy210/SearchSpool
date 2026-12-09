@@ -35,3 +35,19 @@ Performance claims SHALL use identical conditions before/after, count
 failures, and report accuracy (nDCG@10 / snippet recall) alongside speed.
 Synthetic-corpus numbers SHALL be labelled synthetic. See
 `docs/benchmark.md`.
+
+### Requirement: Capacity-bounded L2 eviction
+
+The L2 cache SHALL enforce `cache_max_bytes`: when the DB exceeds the
+cap (checked throttled on puts), the oldest pages (with FTS rows) and
+searches SHALL be evicted in transactions until within cap.
+
+### Requirement: Transactional page writes
+
+A page row and its FTS entry SHALL be written in one transaction.
+
+### Requirement: Singleflight leader promotion
+
+If a singleflight leader is cancelled while followers wait, exactly one
+follower SHALL be promoted to re-execute; followers SHALL NOT receive
+the leader's cancellation as their result while promotion is possible.

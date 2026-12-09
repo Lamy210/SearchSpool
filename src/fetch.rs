@@ -11,6 +11,63 @@ pub struct Fetched {
     pub body: Vec<u8>,
     pub content_type: String,
     pub is_html: bool,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub cache_control: Option<String>,
+    /// True when the server answered 304 to a conditional request
+    /// (body is empty; caller should serve its cached copy).
+    pub not_modified: bool,
+}
+
+impl Fetched {
+    pub fn cache_no_store(&self) -> bool {
+        self.cache_control
+            .as_deref()
+            .map(|cc| {
+                cc.split(',')
+                    .any(|d| d.trim().eq_ignore_ascii_case("no-store"))
+            })
+            .unwrap_or(false)
+    }
+    pub fn cache_max_age(&self) -> Option<i64> {
+        let cc = self.cache_control.as_deref()?;
+        for d in cc.split(',') {
+            let d = d.trim();
+            if let Some(v) = d.to_ascii_lowercase().strip_prefix("max-age=") {
+                if let Ok(n) = v.trim().parse::<i64>() {
+                    return Some(n);
+                }
+            }
+        }
+        None
+    }
+    fn new(
+        final_url: String,
+        body: Vec<u8>,
+        content_type: String,
+        is_html: bool,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        cache_control: Option<String>,
+    ) -> Self {
+        Self {
+            final_url,
+            body,
+            content_type,
+            is_html,
+            etag,
+            last_modified,
+            cache_control,
+            not_modified: false,
+        }
+    }
+}
+
+/// Validators for conditional GET (ETag / Last-Modified revalidation).
+#[derive(Debug, Clone, Default)]
+pub struct FetchValidators {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
 }
 
 /// True for any address that must never be fetched by default:
@@ -155,20 +212,114 @@ fn parse_robots(text: &str) -> RobotsRules {
 /// re-validation per hop, https→http downgrade refused, no cookies/auth,
 /// decoded-size cap, total+connect timeouts, no proxy (a proxy would
 /// re-resolve and void pinning).
+struct RobotsCell {
+    state: Mutex<Option<RobotsRules>>,
+    notify: tokio::sync::Notify,
+}
+
+impl RobotsCell {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(None),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+    fn set(&self, v: RobotsRules) {
+        let mut s = self.state.lock().unwrap();
+        if s.is_none() {
+            *s = Some(v);
+        }
+        drop(s);
+        self.notify.notify_waiters();
+    }
+    async fn wait(&self) -> RobotsRules {
+        loop {
+            let notified = std::pin::pin!(self.notify.notified());
+            let mut notified = notified;
+            let _ = notified.as_mut().enable();
+            if let Some(v) = self.state.lock().unwrap().clone() {
+                return v;
+            }
+            notified.await;
+        }
+    }
+}
+
+type RobotsFlightMap = std::sync::Arc<Mutex<HashMap<String, std::sync::Arc<RobotsCell>>>>;
+
+struct RobotsGuard {
+    map: Option<RobotsFlightMap>,
+    key: Option<String>,
+    cell: std::sync::Arc<RobotsCell>,
+    finished: bool,
+}
+
+impl RobotsGuard {
+    fn finish(mut self, v: RobotsRules) {
+        self.cell.set(v);
+        self.finished = true;
+        self.remove_entry();
+    }
+    fn remove_entry(&mut self) {
+        if let (Some(map), Some(key)) = (self.map.take(), self.key.take()) {
+            let mut m = map.lock().unwrap();
+            if m.get(&key)
+                .map(|c| std::sync::Arc::ptr_eq(c, &self.cell))
+                .unwrap_or(false)
+            {
+                m.remove(&key);
+            }
+        }
+    }
+}
+
+impl Drop for RobotsGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.cell.set(RobotsRules::default());
+            self.remove_entry();
+        }
+    }
+}
+
+fn header_opt(resp: &reqwest::Response, name: reqwest::header::HeaderName) -> Option<String> {
+    resp.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+}
+
 pub struct Fetcher {
     cfg: Config,
     robots_cache: Mutex<HashMap<String, (RobotsRules, std::time::Instant)>>,
+    /// reqwest Client pool keyed by (host, validated SocketAddr): reuses
+    /// connections per pinned origin while preserving SSRF pinning (the
+    /// resolver pin is per-client via `resolve(host, addr)`).
+    clients: Mutex<HashMap<(String, SocketAddr), reqwest::Client>>,
+    /// In-flight robots.txt fetches coalesced per origin (singleflight).
+    robots_flight: RobotsFlightMap,
+    /// Bounds ALL raw fetches (pages + robots) through this fetcher.
+    sem: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 impl Fetcher {
     pub fn new(cfg: Config) -> Self {
         Self {
+            sem: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
             cfg,
             robots_cache: Mutex::new(HashMap::new()),
+            clients: Mutex::new(HashMap::new()),
+            robots_flight: std::sync::Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    fn validate_url(&self, url: &Url) -> Result<(), String> {
+    pub fn validate_url(&self, url: &Url) -> Result<(), String> {
+        if url.as_str().chars().count() > self.cfg.max_url_chars {
+            return Err(format!(
+                "refused URL over {} characters (hard limit)",
+                self.cfg.max_url_chars
+            ));
+        }
         match url.scheme() {
             "http" | "https" => {}
             s => return Err(format!("refused scheme '{s}' (only http/https allowed)")),
@@ -187,7 +338,11 @@ impl Fetcher {
         Ok(())
     }
 
-    async fn resolve_and_pin(&self, url: &Url) -> Result<(String, SocketAddr), String> {
+    async fn resolve_and_pin(
+        &self,
+        url: &Url,
+        deadline: std::time::Instant,
+    ) -> Result<(String, SocketAddr), String> {
         let host = url.host_str().ok_or("missing host")?.to_string();
         let port = url
             .port()
@@ -203,11 +358,13 @@ impl Fetcher {
         } else {
             format!("{host}:{port}")
         };
-        let lookup = tokio::time::timeout(
-            Duration::from_secs(5),
-            tokio::net::lookup_host(&lookup_host),
-        )
-        .await;
+        // DNS is inside the caller's deadline: min(5s, remaining).
+        let dns_budget = Duration::from_secs(5)
+            .min(deadline.saturating_duration_since(std::time::Instant::now()));
+        if dns_budget.is_zero() {
+            return Err("upstream timeout (deadline exceeded before DNS)".into());
+        }
+        let lookup = tokio::time::timeout(dns_budget, tokio::net::lookup_host(&lookup_host)).await;
         let addrs: Vec<SocketAddr> = match lookup {
             Ok(Ok(it)) => it.collect(),
             Ok(Err(e)) => return Err(format!("DNS lookup failed for {host}: {e}")),
@@ -229,77 +386,135 @@ impl Fetcher {
         Ok((host, addrs[0]))
     }
 
-    fn build_client(
-        &self,
-        host: &str,
-        addr: SocketAddr,
-        timeout: Duration,
-    ) -> Result<reqwest::Client, String> {
-        reqwest::Client::builder()
-            .timeout(timeout)
+    /// Pooled client for a pinned (host, addr). Pooling preserves the SSRF
+    /// pin (`resolve(host, addr)` is bound at build) while reusing
+    /// connections across fetches to the same validated origin. Per-request
+    /// timeouts override the build-time default.
+    fn pooled_client(&self, host: &str, addr: SocketAddr) -> Result<reqwest::Client, String> {
+        let key = (host.to_string(), addr);
+        {
+            let pool = self.clients.lock().unwrap();
+            if let Some(c) = pool.get(&key) {
+                return Ok(c.clone());
+            }
+        }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(self.cfg.fetch_timeout_secs))
             .connect_timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .gzip(true)
             .resolve(host, addr)
             .build()
-            .map_err(|_| "http client build failed".to_string())
+            .map_err(|_| "http client build failed".to_string())?;
+        let mut pool = self.clients.lock().unwrap();
+        if pool.len() >= 64 {
+            pool.clear();
+        }
+        pool.insert(key, client.clone());
+        Ok(client)
     }
 
     /// Raw fetch with all SSRF/redirect/size guards, no robots check.
     pub async fn fetch_raw(&self, raw_url: &str, max_bytes: usize) -> Result<Fetched, String> {
-        self.fetch_inner(raw_url, max_bytes, false).await
+        self.fetch_inner(raw_url, max_bytes, false, None, None)
+            .await
     }
 
     /// Fetch with guards; when `enforce_robots` is set, robots policy is
-    /// checked on the initial URL and on EVERY redirect hop. A single
-    /// overall deadline spans all hops (each hop's client timeout is the
-    /// remaining budget), so slow redirect chains cannot multiply the
-    /// timeout or hold fetch permits unboundedly.
+    /// checked on the initial URL and on EVERY redirect hop. One overall
+    /// deadline spans DNS, robots fetches, all redirect hops and the body
+    /// read (robots fetches receive a slice of the SAME deadline, never a
+    /// fresh one). A semaphore permit is held only around each hop's
+    /// request+body (robots checks happen before acquiring, so nested
+    /// robots fetches cannot deadlock the pool).
     async fn fetch_inner(
         &self,
         raw_url: &str,
         max_bytes: usize,
         enforce_robots: bool,
+        deadline_override: Option<std::time::Instant>,
+        validators: Option<&FetchValidators>,
     ) -> Result<Fetched, String> {
         let mut current = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
         let mut prev_scheme = String::new();
-        let deadline = std::time::Instant::now() + Duration::from_secs(self.cfg.fetch_timeout_secs);
+        let deadline = deadline_override.unwrap_or_else(|| {
+            std::time::Instant::now() + Duration::from_secs(self.cfg.fetch_timeout_secs)
+        });
         for hop in 0..=self.cfg.max_redirects {
             self.validate_url(&current)?;
             if prev_scheme == "https" && current.scheme() == "http" {
                 return Err("refused https\u{2192}http downgrade redirect".into());
             }
-            if enforce_robots && !self.robots_allowed(&current).await {
+            if enforce_robots && !self.robots_allowed(&current, deadline).await {
                 return Err(
                     "blocked by site robots.txt (set SEARCHSPOOL_RESPECT_ROBOTS=0 to override)"
                         .into(),
                 );
             }
-            let now = std::time::Instant::now();
-            if now >= deadline {
+            if std::time::Instant::now() >= deadline {
                 return Err("upstream timeout (overall fetch deadline)".into());
             }
-            let remaining = deadline.duration_since(now);
-            let (host, addr) = self.resolve_and_pin(&current).await?;
-            let client = self.build_client(&host, addr, remaining)?;
-            let resp = client
+            let (host, addr) = self.resolve_and_pin(&current, deadline).await?;
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err("upstream timeout (overall fetch deadline)".into());
+            }
+            let client = self.pooled_client(&host, addr)?;
+            // Bounded queue wait for a fetch slot (backpressure).
+            let _permit = tokio::time::timeout(
+                Duration::from_secs(self.cfg.queue_timeout_secs).min(remaining),
+                self.sem.clone().acquire_owned(),
+            )
+            .await
+            .map_err(|_| "fetch queue full (backpressure): retry shortly".to_string())?
+            .map_err(|_| "fetch gate closed".to_string())?;
+            let mut req = client
                 .get(current.clone())
+                .timeout(remaining)
                 .header(reqwest::header::USER_AGENT, self.cfg.user_agent.clone())
                 .header(
                     reqwest::header::ACCEPT,
                     "text/html,application/xhtml+xml,text/plain,application/json;q=0.9",
-                )
-                .send()
-                .await
-                .map_err(|e| {
-                    if e.is_timeout() {
-                        "upstream timeout".to_string()
-                    } else {
-                        "upstream request failed".to_string()
+                );
+            if let Some(v) = validators {
+                if let (Some(et), false) = (
+                    &v.etag,
+                    v.etag.as_ref().map(|e| e.is_empty()).unwrap_or(true),
+                ) {
+                    req = req.header(reqwest::header::IF_NONE_MATCH, et.clone());
+                }
+                if let Some(lm) = &v.last_modified {
+                    if !lm.is_empty() {
+                        req = req.header(reqwest::header::IF_MODIFIED_SINCE, lm.clone());
                     }
-                })?;
+                }
+            }
+            let resp = req.send().await.map_err(|e| {
+                if e.is_timeout() {
+                    "upstream timeout".to_string()
+                } else {
+                    "upstream request failed".to_string()
+                }
+            })?;
             let status = resp.status();
+            // Conditional GET hit: cached copy is still valid.
+            if status == reqwest::StatusCode::NOT_MODIFIED {
+                let etag = header_opt(&resp, reqwest::header::ETAG);
+                let last_modified = header_opt(&resp, reqwest::header::LAST_MODIFIED);
+                let cache_control = header_opt(&resp, reqwest::header::CACHE_CONTROL);
+                let mut f = Fetched::new(
+                    current.to_string(),
+                    Vec::new(),
+                    String::new(),
+                    false,
+                    etag,
+                    last_modified,
+                    cache_control,
+                );
+                f.not_modified = true;
+                return Ok(f);
+            }
             if status.is_redirection() {
                 if hop == self.cfg.max_redirects {
                     return Err("too many redirects".into());
@@ -308,16 +523,20 @@ impl Fetcher {
                     .headers()
                     .get(reqwest::header::LOCATION)
                     .and_then(|v| v.to_str().ok())
-                    .ok_or("redirect without Location")?;
+                    .ok_or("redirect without Location")?
+                    .to_string();
                 prev_scheme = current.scheme().to_string();
                 current = current
-                    .join(loc)
+                    .join(&loc)
                     .map_err(|e| format!("bad redirect Location: {e}"))?;
                 continue;
             }
             if !status.is_success() {
                 return Err(format!("upstream HTTP {}", status.as_u16()));
             }
+            let etag = header_opt(&resp, reqwest::header::ETAG);
+            let last_modified = header_opt(&resp, reqwest::header::LAST_MODIFIED);
+            let cache_control = header_opt(&resp, reqwest::header::CACHE_CONTROL);
             let ctype = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -336,6 +555,9 @@ impl Fetcher {
                 .await
                 .map_err(|_| "upstream body read failed".to_string())?
             {
+                if std::time::Instant::now() >= deadline {
+                    return Err("upstream timeout (overall fetch deadline)".into());
+                }
                 if body.len() + chunk.len() > max_bytes {
                     return Err("response too large (over cap)".into());
                 }
@@ -352,17 +574,20 @@ impl Fetcher {
                     ctype.split(';').next().unwrap_or("")
                 ));
             }
-            return Ok(Fetched {
-                final_url: current.to_string(),
+            return Ok(Fetched::new(
+                current.to_string(),
                 body,
-                content_type: ctype,
+                ctype,
                 is_html,
-            });
+                etag,
+                last_modified,
+                cache_control,
+            ));
         }
         Err("too many redirects".into())
     }
 
-    async fn robots_allowed(&self, url: &Url) -> bool {
+    async fn robots_allowed(&self, url: &Url, deadline: std::time::Instant) -> bool {
         if !self.cfg.respect_robots {
             return true;
         }
@@ -388,15 +613,50 @@ impl Fetcher {
                 cache.remove(&origin);
             }
         }
-        // Fetch robots.txt through the same SSRF-safe path (capped 512 KiB).
-        // PoC policy: only a successfully fetched (200) robots.txt is enforced.
-        // Fetch failures/timeouts fail OPEN and are documented as a deviation
-        // from RFC 9309 in docs/security.md (ADR-0006).
+        // Singleflight per origin: concurrent checks share ONE robots fetch.
+        let (cell, leader) = {
+            let mut flight = self.robots_flight.lock().unwrap();
+            if let Some(c) = flight.get(&origin) {
+                (c.clone(), false)
+            } else {
+                let c = std::sync::Arc::new(RobotsCell::new());
+                flight.insert(origin.clone(), c.clone());
+                (c, true)
+            }
+        };
+        if !leader {
+            let remain = deadline.saturating_duration_since(std::time::Instant::now());
+            return match tokio::time::timeout(remain, cell.wait()).await {
+                Ok(rules) => rules.is_allowed(url.path()),
+                // Leader wedged past our deadline: fail open (documented PoC
+                // robots policy) rather than hang the caller.
+                Err(_) => true,
+            };
+        }
+        let guard = RobotsGuard {
+            map: Some(self.robots_flight.clone()),
+            key: Some(origin.clone()),
+            cell: cell.clone(),
+            finished: false,
+        };
+        // Fetch robots.txt through the same SSRF-safe path (capped 512 KiB),
+        // bounded by min(parent deadline, 5s). Success-only enforcement
+        // (fail-open on fetch failure) is the documented PoC deviation
+        // from RFC 9309 (ADR-0006) — the deadline, unlike before, is the
+        // CALLER's, so nested fetches cannot extend it.
         let robots_url = format!("{origin}/robots.txt");
-        // Boxed to break the fetch_inner ↔ robots_allowed future cycle.
-        let parsed = match Box::pin(self.fetch_raw(&robots_url, 512 * 1024)).await {
-            Ok(f) => parse_robots(&String::from_utf8_lossy(&f.body)),
-            Err(_) => RobotsRules::default(),
+        let robots_deadline = deadline.min(std::time::Instant::now() + Duration::from_secs(5));
+        let parsed = match Box::pin(self.fetch_inner(
+            &robots_url,
+            512 * 1024,
+            false,
+            Some(robots_deadline),
+            None,
+        ))
+        .await
+        {
+            Ok(f) if !f.not_modified => parse_robots(&String::from_utf8_lossy(&f.body)),
+            _ => RobotsRules::default(),
         };
         let allowed = parsed.is_allowed(url.path());
         {
@@ -404,17 +664,22 @@ impl Fetcher {
             if cache.len() >= 256 {
                 cache.clear();
             }
-            cache.insert(origin, (parsed, std::time::Instant::now()));
+            cache.insert(origin, (parsed.clone(), std::time::Instant::now()));
         }
+        guard.finish(parsed);
         allowed
     }
 
-    /// Re-validate a (possibly cached) URL against scheme/IP policy and
-    /// robots rules. Used before serving cache hits so a DB written under
-    /// laxer host config cannot bypass today's policy (review M3).
+    /// Re-validate a (possibly cached) URL against CURRENT policy before
+    /// serving cached bytes: scheme/length/literal-IP validation, full
+    /// DNS re-resolution refusing any non-public answer, and robots policy.
+    /// (Hostnames are re-resolved here — unlike a_by-name cache lookup —
+    /// so a DB written under laxer config cannot bypass today's guards.)
     pub async fn check_allowed(&self, url: &Url) -> Result<(), String> {
         self.validate_url(url)?;
-        if !self.robots_allowed(url).await {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let _ = self.resolve_and_pin(url, deadline).await?;
+        if !self.robots_allowed(url, deadline).await {
             return Err(
                 "blocked by site robots.txt (set SEARCHSPOOL_RESPECT_ROBOTS=0 to override)".into(),
             );
@@ -425,7 +690,20 @@ impl Fetcher {
     pub async fn fetch_url(&self, raw_url: &str) -> Result<Fetched, String> {
         let url = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
         self.validate_url(&url)?;
-        self.fetch_inner(raw_url, self.cfg.max_page_bytes, true)
+        self.fetch_inner(raw_url, self.cfg.max_page_bytes, true, None, None)
+            .await
+    }
+
+    /// Fetch with conditional validators (ETag / Last-Modified) for cached
+    /// revalidation: a 304 returns `Fetched { not_modified: true, .. }`.
+    pub async fn fetch_url_cond(
+        &self,
+        raw_url: &str,
+        validators: Option<&FetchValidators>,
+    ) -> Result<Fetched, String> {
+        let url = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
+        self.validate_url(&url)?;
+        self.fetch_inner(raw_url, self.cfg.max_page_bytes, true, None, validators)
             .await
     }
 }

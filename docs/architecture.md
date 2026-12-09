@@ -13,15 +13,20 @@ rmcp server ── 4 tools: web_search / batch_search / web_fetch / cache_stats
    │
    ▼
 Engine (src/engine.rs)
-   ├─ L1 cache (Moka) ─ fallback ─▶ L2 cache (SQLite WAL: searches + pages + pages_fts)
-   ├─ SingleFlight coalescing (identical queries across parallel agents)
+   ├─ L1 cache (Moka, weighed) ─ fallback ─▶ L2 cache (SQLite WAL: searches + pages + pages_fts)
+   ├─ SingleFlight coalescing (identical queries across parallel agents;
+   │   leader holds a search slot, followers are promoted if leader dies)
+   ├─ Gates: engine search sem(16) · per-backend sem(4, serialized=1) ·
+   │   fetch sem(8) — bounded queues = backpressure, never unbounded pile-up
    ├─ Fan-out:  fast = sequential fallback + early stop
    │            deep = parallel FuturesUnordered + deadline
    │   backends (src/backend/): SearXNG (user instance) │ Brave (optional key)
    │                            │ DDG unofficial (opt-in, serialized gate, 1.2s min interval)
    ├─ Ranking (src/rank.rs): RRF(k=60) → signals → SimHash+Jaccard dedup → MMR(λ=0.7) → domain cap
    │                         └─ local FTS list (cached pages) joins fusion
-   └─ Fetcher (src/fetch.rs): SSRF guards → pinned DNS → manual redirects → robots policy
+   └─ Fetcher (src/fetch.rs): SSRF guards → pinned DNS → pooled clients
+        keyed by (host, validated addr) → manual redirects → robots policy
+        (one threaded deadline across DNS/robots/hops/body)
         └─ Extraction (src/extract.rs) in spawn_blocking:
              Readability candidate ⇄ semantic <article>/<main> candidate (cascade)
              → JSON-LD rescue → markdown-ish text (code/tables/headings kept)

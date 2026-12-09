@@ -9,19 +9,31 @@ use tokio::net::TcpListener;
 struct MockServer {
     base: String,
     search_hits: Arc<AtomicUsize>,
+    page_hits: Arc<AtomicUsize>,
+    robots_hits: Arc<AtomicUsize>,
+    nostore_hits: Arc<AtomicUsize>,
 }
 
 async fn start_mock() -> MockServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let search_hits = Arc::new(AtomicUsize::new(0));
+    let page_hits = Arc::new(AtomicUsize::new(0));
+    let robots_hits = Arc::new(AtomicUsize::new(0));
+    let nostore_hits = Arc::new(AtomicUsize::new(0));
     let hits = search_hits.clone();
+    let phits = page_hits.clone();
+    let rhits = robots_hits.clone();
+    let nhits = nostore_hits.clone();
     tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
             let hits = hits.clone();
+            let phits = phits.clone();
+            let rhits = rhits.clone();
+            let nhits = nhits.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
@@ -40,19 +52,34 @@ async fn start_mock() -> MockServer {
                     ]}"#.to_string())
                 } else if path.starts_with("/redir") {
                     ("302 Found", "text/html", String::new())
+                } else if path.starts_with("/etag") {
+                    if req.to_ascii_lowercase().contains("if-none-match") {
+                        ("304 Not Modified", "text/html", String::new())
+                    } else {
+                        ("200 OK", "text/html", page_html())
+                    }
+                } else if path.starts_with("/nostore") {
+                    nhits.fetch_add(1, Ordering::SeqCst);
+                    ("200 OK", "text/html", page_html())
                 } else if path.starts_with("/robots.txt") {
+                    rhits.fetch_add(1, Ordering::SeqCst);
                     (
                         "200 OK",
                         "text/plain",
                         "User-agent: *\nDisallow: /blocked\n".to_string(),
                     )
                 } else if path.starts_with("/blocked") || path.starts_with("/page") {
+                    phits.fetch_add(1, Ordering::SeqCst);
                     ("200 OK", "text/html", page_html())
                 } else {
                     ("404 Not Found", "text/plain", "nope".into())
                 };
                 let extra = if path.starts_with("/redir") {
                     "Location: /page\r\n"
+                } else if path.starts_with("/etag") {
+                    "ETag: \"v1\"\r\nCache-Control: max-age=3600\r\n"
+                } else if path.starts_with("/nostore") {
+                    "Cache-Control: no-store\r\n"
                 } else {
                     ""
                 };
@@ -64,6 +91,9 @@ async fn start_mock() -> MockServer {
     MockServer {
         base: format!("http://127.0.0.1:{port}"),
         search_hits,
+        page_hits,
+        robots_hits,
+        nostore_hits,
     }
 }
 
@@ -92,6 +122,7 @@ async fn search_via_mock_searxng_and_cache() {
             None,
             Mode::Fast,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -105,6 +136,7 @@ async fn search_via_mock_searxng_and_cache() {
             Category::General,
             None,
             Mode::Fast,
+            None,
             None,
         )
         .await
@@ -128,6 +160,7 @@ async fn concurrent_identical_searches_coalesce() {
             Category::General,
             None,
             Mode::Fast,
+            None,
             None,
         ));
     }
@@ -225,6 +258,7 @@ async fn transport_errors_do_not_leak_url_secrets() {
             None,
             Mode::Fast,
             None,
+            None,
         )
         .await
         .unwrap_err();
@@ -232,4 +266,128 @@ async fn transport_errors_do_not_leak_url_secrets() {
     assert!(!err.contains("secretquerytext"), "query leaked: {err}");
     assert!(!err.contains("user:"), "userinfo leaked: {err}");
     assert!(!err.contains("q="), "query string leaked: {err}");
+}
+
+#[tokio::test]
+async fn conditional_get_revalidates_expired_cache() {
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let url = format!("{}/etag", mock.base);
+    let canon = searchspool::urlutil::canonicalize(&url);
+    // Seed an EXPIRED cached copy with validators; server answers 304 to
+    // the conditional request, so the cached text must be served.
+    engine.cache().put_page_full(&searchspool::cache::PagePut {
+        url: &url,
+        canonical: &canon,
+        title: "Seeded",
+        text: "SEEDED-CACHED-TEXT tokio runtime",
+        raw: b"seed-raw",
+        ttl_secs: -3600,
+        etag: Some("\"v1\""),
+        last_modified: None,
+        provider: "web_fetch",
+    });
+    let out = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(
+        out.text.contains("SEEDED-CACHED-TEXT"),
+        "304 must serve cached text: {}",
+        out.text
+    );
+    assert!(out.from_cache);
+    // And the entry was touched (fresh again): second fetch is a plain hit.
+    let out2 = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(out2.from_cache);
+}
+
+#[tokio::test]
+async fn no_store_responses_are_not_cached() {
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let url = format!("{}/nostore", mock.base);
+    let o1 = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(!o1.from_cache);
+    let o2 = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(
+        !o2.from_cache,
+        "no-store page must be refetched, not served from cache"
+    );
+    assert_eq!(mock.nostore_hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn concurrent_fetches_coalesce_to_one_upstream() {
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let url = format!("{}/page", mock.base);
+    let mut futs = Vec::new();
+    for _ in 0..8 {
+        futs.push(engine.web_fetch(&url, None, Some(1000), None));
+    }
+    let results = futures_util::future::join_all(futs).await;
+    assert!(results.iter().all(|r| r.is_ok()));
+    assert_eq!(
+        mock.page_hits.load(Ordering::SeqCst),
+        1,
+        "fetch singleflight must coalesce to 1 upstream page fetch"
+    );
+    assert_eq!(
+        mock.robots_hits.load(Ordering::SeqCst),
+        1,
+        "robots.txt fetch must coalesce per origin (singleflight)"
+    );
+}
+
+#[tokio::test]
+async fn hard_input_limits_are_enforced() {
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    // Query over 1000 chars
+    let long_q = "a".repeat(2000);
+    let err = engine
+        .web_search(
+            &long_q,
+            Some(5),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("hard limit"), "err: {err}");
+    // URL over 4096 chars
+    let long_url = format!("https://example.com/{}", "a".repeat(5000));
+    let err = engine
+        .web_fetch(&long_url, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("hard limit"), "err: {err}");
+    // Batch over 32 queries (engine-level contract)
+    let many: Vec<String> = (0..33).map(|i| format!("q{i}")).collect();
+    let err = engine
+        .batch_search(
+            &many,
+            Some(5),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("32"), "err: {err}");
 }

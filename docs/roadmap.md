@@ -1,34 +1,41 @@
 # Roadmap
 
-## P0 — PoC (this release, v0.1.0)
+Status per item: ✅ done · 🟡 partial · ❌ not done · ⚠ unverified live.
+Detail and evidence mapping: `docs/requirements.md`.
 
-- [x] Rust + rmcp stdio MCP server; 4 lean tools; server instructions
-- [x] Backends: SearXNG (user instance), Brave (optional key), DDG unofficial (opt-in, serialized)
-- [x] Ranking: RRF + signals + SimHash/Jaccard dedup + MMR + domain cap; local FTS list fusion
-- [x] Cache: L1 Moka + L2 SQLite WAL (zstd, BLAKE3 keys, FTS5 trigram); singleflight; batch (≤32)
-- [x] Extraction cascade (Readability ⇄ semantic article + JSON-LD rescue); relevance selection + offset paging
-- [x] SSRF-hardened fetch (pinning, per-hop redirects, robots success-enforcement), prompt-injection labelling
-- [x] Streamable HTTP behind `--features http` (loopback/Host/Origin/token guards)
-- [x] CLI (search/fetch/bench/cache-stats/prune), offline bench, 27 tests, CI (fmt/clippy/test/audit)
-- [x] Docs: proposal/research/requirements/architecture/performance/benchmark/security/roadmap/ADRs/OpenSpec, README EN+JA
+## P0 — concurrency, deadlines, integrity, limits (2026-12-10, this PR)
 
-## P1 — harden & measure (next)
+- ✅ Engine-wide parallel control (search sem 16), per-backend rate gates (4 / serialized 1), backpressure queue timeouts, fetch sem 8 incl. robots
+- ✅ Strict threaded deadlines: DNS ≤ min(5s, remaining) → robots (same deadline slice) → hops (per-request remaining) → body chunks → extraction timeout → DB write timeout. Blocking-parse cancellation is caller-release only (tokio limitation, documented)
+- ✅ Cache-hit integrity: final-URL canonical check + evict, full DNS+robots revalidation on requested AND stored URLs, literal filter for local-FTS fusion
+- ✅ Hard limits: query ≤1000 chars, URL ≤4096 chars, batch ≤32, budgets clamped (search ≤8000 / fetch ≤12000)
+- ✅ Whole-output token budgets incl. headers/errors/wrappers; URLs never truncated (over-budget hits dropped with omission note)
 
-- Golden set: 40–60 queries (en/ja × conceptual/API/version/fresh/known-item), pooled frozen HTML snapshots, qrels 0–3, must-include/exclude snippets; report extraction F1 per page-type & language; sweep RRF k, MMR λ
-- Live-backend latency: real SearXNG (self-hosted) + Brave fast/deep P95; resolve the 2.5 s fast deadline vs 2 s target tension with data
-- Cold-cache p95 harness; 24 h soak; working-set RSS under load
-- Backends: Tavily / Exa / Mojeek as optional trait impls (respecting per-tier cache restrictions, e.g. Mojeek 1-hour); typed error mapping per provider
-- Extraction A/B: `rust-trafilatura`/`rs-trafilatura` (exact crate + MSRV audit) vs dom_smoothie cascade on the golden corpus; JSON-LD/`__NEXT_DATA__` rescue widening
-- Japanese FTS: Lindera pre-tokenisation experiment (index-time only) gated on ja nDCG gain + binary-size budget; no 700 MB dictionaries
-- Security P1: RFC-9309-complete robots (fail-closed semantics configurable), honour `Cache-Control: no-store`, content-type sniffing hardening, rebinding test harness, parse-time budget
-- Daemon spool: Unix-socket transport option; shared-daemon metrics endpoint (counters only, local); per-host rate limiting for fetch
-- Release engineering: SHA256SUMS per release, SBOM (cycloneDX), `cargo vet` pools, signed tags; install scripts pinned by version
+## P1-1 — pooling, singleflight, cache revalidation (this PR)
 
-## P2 — scale & polish
+- ✅ SSRF-preserving connection pool (keyed by host+validated addr, pin at build)
+- ✅ Fetch singleflight + robots singleflight (proven: 8-way concurrency → 1 page fetch, 1 robots fetch)
+- ✅ Singleflight leader promotion when leader cancelled with followers waiting
+- ✅ Conditional GET (ETag/Last-Modified, 304 touch), Cache-Control max-age honoured, no-store never cached
+- ✅ Provider fingerprint in search keys; page provider column; fetch/dedup keys separated
+- ✅ SQLite transactions (page+FTS atomic) + capacity eviction (256 MiB cap, oldest-first)
+- 🟡 Dedicated SQLite worker thread — not done; bounded `spawn_blocking` writes + mutex serialisation instead (ADR-0008)
+- ✅ Adaptive fan-out (EWMA ordering, serialized-last policy) + deep early termination (traced)
+- ✅ Bench: L1 / cold-L2 / 30-agent identical+distinct / ja fixture / live-search flag (failures counted)
 
-- Tantivy adoption **only if** measured ja/quality gains justify dep-tree + binary cost
-- MinHash/LSH corpus dedup for the local page store; cross-page passage dedup in fetch output
-- PDF text extraction (separate size/page caps, after HTML path is fuzzed); `needs_render` explicit reporting stays for JS pages
-- PGO build experiment (same-condition A/B only); HTTP/3 evaluation for backend clients
-- Datamarking (interleaved markers) opt-in for untrusted content; canary-secret injection tests in CI
-- Sigstore/SLSA provenance; reproducible builds; musl static targets for Linux x86_64
+## P1-2 — measure & harden (next)
+
+- ❌ Golden set: 40–60 pooled frozen queries (en/ja strata, qrels, snippets); sweep RRF k / MMR λ / signals ablation
+- ⚠ Live SearXNG+Brave+Tavily latency (fast P95 vs 2s target; deadlines may move with data)
+- ❌ Cold-cache behaviour at 100MB+ DB scale; 24h soak; working-set RSS under load
+- 🟡 Tavily live verification (needs a key); Mojeek/Exa backends ❌
+- ❌ Deep-mode early-exit dedicated mock test; pool-hit instrumentation
+- Security follow-ups: parse depth guard, charset-aware decode, redirect-target robots on cache hits already covered; `Cache-Control: no-store` on redirects
+
+## P2 — routing, languages, distribution, profiling
+
+- ✅ Query router (intent inference) + `doc_version` versioned-docs search
+- 🟡 Japanese: trigram FTS + CJK bigrams + ja fixture ✅; Lindera pre-tokenisation ❌ (dictionary size gate, ADR-0003); ja golden-set extraction F1 ❌
+- 🟡 Daemon/distribution: Streamable HTTP daemon ✅; Unix-socket daemon ❌; OpenCode config+CLI documented ✅; release workflow (tags → binaries+SHA256SUMS) ✅ file, ⚠ unexecuted until first tag; musl/static targets ❌
+- ✅ Profiling decision: fat LTO + target-cpu=native measured (3 runs A/B) — binary −7%, speed within noise → not adopted; PGO not attempted (no hot profile); revisit with live soak profile
+- ❌ Tantivy (only if measured gains justify), MinHash/LSH corpus dedup, PDF extraction (after HTML fuzzing), datamarking opt-in, sigstore/SLSA signing

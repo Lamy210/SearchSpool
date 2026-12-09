@@ -1,6 +1,7 @@
 pub mod brave;
 pub mod ddg;
 pub mod searxng;
+pub mod tavily;
 
 use crate::model::SearchResult;
 use std::future::Future;

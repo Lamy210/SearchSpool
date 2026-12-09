@@ -13,10 +13,14 @@ locally (SQLite WAL + FTS5, zstd-compressed).
 - Tools: `web_search`, `batch_search`, `web_fetch`, `cache_stats`
   (tool definitions total 2,639 chars — deliberately lean)
 - Backends (pluggable, attribution preserved):
-  your own **SearXNG** instance → **Brave Search API** (optional key) →
+  your own **SearXNG** instance → **Brave** / **Tavily** Search APIs (optional keys) →
   experimental unofficial DuckDuckGo HTML fallback (**opt-in only**, see below)
 - Ranking: Reciprocal Rank Fusion + authority/version/language signals +
-  SimHash/Jaccard near-dedup + MMR diversification
+  SimHash/Jaccard near-dedup + MMR diversification; query router infers
+  docs/GitHub/papers/packages intent, `doc_version` pins versioned docs
+- Concurrency: engine/backend/fetch gates with bounded queues, adaptive
+  backend ordering (learned latency/success), early termination, strict
+  threaded deadlines (DNS→robots→HTTP→parse→DB)
 - Extraction: Readability-style cascade (dom_smoothie + semantic-article
   candidate + JSON-LD rescue), code/tables preserved, token-budgeted relevance
   selection with paging
@@ -28,9 +32,10 @@ locally (SQLite WAL + FTS5, zstd-compressed).
   Shared-daemon spooling is on the roadmap.
 
 Measured on macOS ARM64 (release build, see `docs/benchmark.md`):
-11 MB binary · ~10 MB idle RSS · local cache-search p95 < 0.05 ms ·
-extraction+highlighting ≈ 97% fewer tokens than raw HTML on the bench fixture ·
-30-query cache batch in ~0.1 ms. Live search speed depends on your backend.
+11 MB binary · ~10 MB idle RSS · cache search p95 ≈ 0.004 ms (L1) /
+cold-L2 p95 ≤ 0.04 ms · extraction ≈ 97% fewer tokens than raw HTML
+(fixture) · 30-query batches (identical & distinct) ~0.1 ms local.
+Live search speed depends on your backend (DDG fallback measured blocked).
 
 ## Build
 
@@ -64,6 +69,15 @@ pretends one exists:
    ```sh
    SEARCHSPOOL_BRAVE_API_KEY=...
    ```
+
+   **Tavily** (optional; 1,000 free credits/mo at time of writing):
+
+   ```sh
+   SEARCHSPOOL_TAVILY_API_KEY=...
+   ```
+
+   Tavily wire format is implemented from API docs but not yet verified
+   against a live key — treat as experimental until your first call.
 
 3. **Unofficial DuckDuckGo HTML fallback (experimental, off by default).**
    Scraping DDG's HTML endpoints is ToS-grey and frequently blocked
@@ -117,13 +131,21 @@ Claude Code / Cursor (generic `mcpServers` format):
 }
 ```
 
+Or register with OpenCode's CLI (writes the same config):
+
+```sh
+opencode mcp add searchspool --env SEARCHSPOOL_SEARXNG_URL=http://127.0.0.1:8888 -- searchspool
+opencode mcp list   # verify: searchspool connected
+```
+
 ## CLI (no MCP client needed)
 
 ```sh
-searchspool search tokio async runtime --count 5 --mode deep
+searchspool search tokio async runtime --count 5 --mode deep --doc-version 1.75
 searchspool fetch https://example.com/ --query example --max-tokens 800
 searchspool cache-stats
-searchspool bench        # offline harness: cache latency, token reduction, synthetic nDCG
+searchspool bench        # offline harness: cache (warm/cold), 30-agent batches, ja fixture, synthetic nDCG
+searchspool bench --live-search "tokio async"   # + one live timed search (failures counted)
 searchspool serve-http --addr 127.0.0.1:8765   # --features http builds only
 ```
 
@@ -131,7 +153,7 @@ searchspool serve-http --addr 127.0.0.1:8765   # --features http builds only
 
 | Tool | Purpose |
 | --- | --- |
-| `web_search` | Search the web. ≤1,500-token default output, category boosts (`docs`/`github`/`papers`/`packages`), `fast` sequential fallback or `deep` parallel fusion. |
+| `web_search` | Search the web. ≤1,500-token default output; category auto-inferred when omitted, `doc_version` pins versioned docs, `fast` adaptive sequential or `deep` parallel fusion with early exit. |
 | `batch_search` | 1–32 queries in parallel (results in query order; ~12k-token total cap); identical queries coalesce to one upstream call. |
 | `web_fetch` | Fetch a URL as clean text; with `query`, returns the most relevant sections within `token_budget`, paged via `offset`. Content is wrapped as untrusted data. |
 | `cache_stats` | Local cache/backend diagnostics. |
@@ -148,7 +170,7 @@ random delimiter. Details and honest residual risks: `docs/security.md`,
 
 ## Status
 
-Pre-1.0 PoC (v0.1.0). 32 automated tests pass; offline bench and MCP
+Pre-1.0 PoC (v0.1.0). 45 automated tests pass; offline bench and MCP
 stdio/HTTP smoke tests measured (see `docs/benchmark.md`). Not yet measured:
 live fast-search P95 against a real SearXNG instance, 24 h soak, golden-set
 web nDCG (roadmap P1).

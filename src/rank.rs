@@ -293,32 +293,75 @@ pub fn query_version(query: &str) -> Option<String> {
     None
 }
 
-fn version_factor(query: &str, title: &str, url: &str) -> f64 {
-    let Some(v) = query_version(query) else {
+fn has_other_major_version(hay: &str, major: &str) -> bool {
+    hay.split(|c: char| !(c.is_alphanumeric() || c == '.'))
+        .any(|tok| {
+            let tok = tok.trim_start_matches('v');
+            let ps: Vec<&str> = tok.split('.').collect();
+            ps.len() >= 2
+                && ps[0].chars().all(|c| c.is_ascii_digit())
+                && !ps[0].is_empty()
+                && ps[0] != major
+        })
+}
+
+fn version_factor_for(version: Option<&str>, title: &str, url: &str) -> f64 {
+    let v = version.unwrap_or("");
+    if v.is_empty() {
         return 1.0;
-    };
-    let hay = format!("{title} {url}").to_lowercase();
-    if hay.contains(&v) {
-        1.25
-    } else {
-        // A different explicit version in title/url while query pins one: penalize.
-        let major = v.split('.').next().unwrap_or("");
-        let has_other = hay
-            .split(|c: char| !(c.is_alphanumeric() || c == '.'))
-            .any(|t| {
-                let t = t.trim_start_matches('v');
-                let ps: Vec<&str> = t.split('.').collect();
-                ps.len() >= 2
-                    && ps[0].chars().all(|c| c.is_ascii_digit())
-                    && !ps[0].is_empty()
-                    && ps[0] != major
-            });
-        if has_other {
-            0.80
-        } else {
-            1.0
-        }
     }
+    let v = v.trim().trim_start_matches(['v', 'V']);
+    if v.is_empty() {
+        return 1.0;
+    }
+    let hay = format!("{title} {url}").to_lowercase();
+    if hay.contains(&v.to_lowercase()) {
+        1.25
+    } else if has_other_major_version(&hay, v.split('.').next().unwrap_or("")) {
+        0.80
+    } else {
+        1.0
+    }
+}
+
+fn version_factor(query: &str, title: &str, url: &str) -> f64 {
+    version_factor_for(query_version(query).as_deref(), title, url)
+}
+
+/// Query router (P2): infer a category from the query itself when the
+/// caller did not pick one. Explicit user category always wins; this only
+/// fills `General`. Version-pinned and docs-shaped queries route to Docs
+/// (enabling the version-match boost), code-host queries to Github, etc.
+pub fn infer_category(query: &str, doc_version: Option<&str>) -> Category {
+    let q = query.to_lowercase();
+    if q.contains("site:github.com") || q.contains("github.com") {
+        return Category::Github;
+    }
+    if q.contains("arxiv")
+        || q.contains("doi.org")
+        || q.contains("papers")
+        || q.contains("paper ")
+        || q.ends_with(" paper")
+    {
+        return Category::Papers;
+    }
+    if q.contains("crates.io")
+        || q.contains("pypi.org")
+        || q.contains("npmjs.com")
+        || q.contains("pkg.go.dev")
+    {
+        return Category::Packages;
+    }
+    if doc_version.map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        return Category::Docs;
+    }
+    if query_version(query).is_some()
+        || q.split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "docs" || w == "documentation" || w == "api")
+    {
+        return Category::Docs;
+    }
+    Category::General
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -422,10 +465,24 @@ pub fn rank_results_for_query(
     category: Category,
     query: &str,
 ) -> Vec<SearchResult> {
+    rank_results_for_query_version(lists, category, query, None)
+}
+
+pub fn rank_results_for_query_version(
+    lists: &[Vec<SearchResult>],
+    category: Category,
+    query: &str,
+    doc_version: Option<&str>,
+) -> Vec<SearchResult> {
     let mut fused = rrf_fuse(lists, 60.0);
     for s in &mut fused {
         s.score *= authority_boost(&s.result.domain(), category);
-        s.score *= version_factor(query, &s.result.title, &s.result.url);
+        s.score *= match doc_version {
+            Some(v) if !v.trim().is_empty() => {
+                version_factor_for(Some(v), &s.result.title, &s.result.url)
+            }
+            _ => version_factor(query, &s.result.title, &s.result.url),
+        };
         s.score *= language_factor(query, &s.result.title, &s.result.snippet);
     }
     let deduped = dedup_near(fused, 3);
@@ -512,6 +569,48 @@ mod tests {
         let out = dedup_near(s, 3);
         assert_eq!(out.len(), 2);
     }
+    #[test]
+    fn router_infers_categories() {
+        assert_eq!(
+            infer_category("tokio site:github.com async", None),
+            Category::Github
+        );
+        assert_eq!(
+            infer_category("attention is all you need arxiv paper", None),
+            Category::Papers
+        );
+        assert_eq!(
+            infer_category("serde crates.io derive", None),
+            Category::Packages
+        );
+        assert_eq!(
+            infer_category("tokio 1.75 migration guide", None),
+            Category::Docs
+        );
+        assert_eq!(infer_category("rust async docs", None), Category::Docs);
+        assert_eq!(
+            infer_category("tokio async runtime", None),
+            Category::General
+        );
+        assert_eq!(infer_category("anything", Some("1.75")), Category::Docs);
+    }
+
+    #[test]
+    fn version_override_boosts_matching_version() {
+        let lists = vec![vec![
+            SearchResult::new(
+                "https://example.com/other",
+                "Tokio 1.30 release notes",
+                "changelog",
+                "x",
+            ),
+            SearchResult::new("https://example.com/match", "Tokio 1.75 docs", "guide", "x"),
+        ]];
+        let out =
+            rank_results_for_query_version(&lists, Category::Docs, "tokio migration", Some("1.75"));
+        assert_eq!(out[0].url, "https://example.com/match", "{out:?}");
+    }
+
     #[test]
     fn boost_github_for_github_category() {
         assert!(

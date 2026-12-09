@@ -1,4 +1,4 @@
-use crate::backend::SearchBackend;
+use crate::backend::{BackendError, SearchBackend};
 use crate::cache::{hash_key, CacheStats, SearchCache};
 use crate::config::Config;
 use crate::extract;
@@ -10,13 +10,48 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Per-backend adaptive stats (EWMA latency + success counts). Drives
+/// fast-mode backend ordering and deep-mode early termination.
+#[derive(Debug, Clone)]
+pub struct BackendStat {
+    pub ema_ms: f64,
+    pub ok: u64,
+    pub fail: u64,
+}
+
+impl Default for BackendStat {
+    fn default() -> Self {
+        Self {
+            ema_ms: 1000.0,
+            ok: 0,
+            fail: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FetchedData {
+    pub title: String,
+    pub text: String,
+    pub final_url: String,
+    pub from_cache: bool,
+}
+
 pub struct Engine {
     pub cfg: Config,
     backends: Vec<Arc<dyn SearchBackend>>,
     cache: Arc<SearchCache>,
-    flight: SingleFlight<String>,
+    flight: SingleFlight<String, Vec<SearchResult>>,
+    fetch_flight: SingleFlight<String, FetchedData>,
     fetcher: Arc<Fetcher>,
-    fetch_sem: Arc<tokio::sync::Semaphore>,
+    /// Engine-wide in-flight search leaders (backpressure).
+    search_sem: Arc<tokio::sync::Semaphore>,
+    /// Per-backend concurrency gates (rate limiting / load protection).
+    backend_gates: std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>,
+    backend_stats: Arc<std::sync::Mutex<std::collections::HashMap<String, BackendStat>>>,
+    /// Hash of the configured backend set: separates provider results in
+    /// the search cache when configuration changes (provider fingerprint).
+    backend_fingerprint: String,
     counter: AtomicU64,
 }
 
@@ -42,6 +77,9 @@ fn shared_client(timeout: Duration) -> reqwest::Client {
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::limited(5))
+        // No env proxy for backend calls: a proxy would re-resolve DNS and
+        // could route trusted-backend traffic through an unintended path.
+        .no_proxy()
         .gzip(true)
         .build()
         .expect("reqwest client")
@@ -73,19 +111,50 @@ impl Engine {
                 key.clone(),
             )));
         }
+        if let Some(key) = &cfg.tavily_api_key {
+            backends.push(Arc::new(crate::backend::tavily::TavilyBackend::new(
+                client.clone(),
+                key.clone(),
+            )));
+        }
         if cfg.allow_unofficial_scrape {
             backends.push(Arc::new(crate::backend::ddg::DdgBackend::new(
                 client.clone(),
                 cfg.user_agent.clone(),
             )));
         }
+        let backend_fingerprint = {
+            let mut names: Vec<String> = backends.iter().map(|b| b.name().to_string()).collect();
+            names.sort();
+            hash_key(&[&names.join(",")])
+        };
+        let backend_gates: std::collections::HashMap<String, Arc<tokio::sync::Semaphore>> =
+            backends
+                .iter()
+                .map(|b| {
+                    let conc = if b.serialized() {
+                        1
+                    } else {
+                        cfg.backend_concurrency.max(1)
+                    };
+                    (
+                        b.name().to_string(),
+                        Arc::new(tokio::sync::Semaphore::new(conc)),
+                    )
+                })
+                .collect();
+        let search_sem = Arc::new(tokio::sync::Semaphore::new(cfg.search_concurrency.max(1)));
         Arc::new(Self {
             fetcher: Arc::new(Fetcher::new(cfg.clone())),
             cfg,
             backends,
             cache,
             flight: SingleFlight::new(),
-            fetch_sem: Arc::new(tokio::sync::Semaphore::new(8)),
+            fetch_flight: SingleFlight::new(),
+            search_sem,
+            backend_gates,
+            backend_stats: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            backend_fingerprint,
             counter: AtomicU64::new(0),
         })
     }
@@ -94,13 +163,14 @@ impl Engine {
         self.backends.iter().map(|b| b.name().to_string()).collect()
     }
 
-    fn cache_key(
+    pub fn cache_key(
         &self,
         query: &str,
         lang: &str,
         category: Category,
         count: usize,
         mode: Mode,
+        doc_version: Option<&str>,
     ) -> String {
         hash_key(&[
             &crate::urlutil::normalize_query(query),
@@ -111,6 +181,8 @@ impl Engine {
                 Mode::Fast => "fast",
                 Mode::Deep => "deep",
             },
+            &self.backend_fingerprint,
+            doc_version.unwrap_or(""),
         ])
     }
 
@@ -118,6 +190,13 @@ impl Engine {
         let mut out = Vec::new();
         for canon in self.cache.search_pages(query, count.max(1)) {
             if let Some(page) = self.cache.get_page(&canon) {
+                // Literal policy filter: never fuse snippets from cached
+                // rows whose stored URL fails today's scheme/IP-literal
+                // policy (e.g. DB written under allow_private then reused).
+                match url::Url::parse(&page.url) {
+                    Ok(u) if self.fetcher.validate_url(&u).is_ok() => {}
+                    _ => continue,
+                }
                 // snippet = first matching-ish slice of cached text
                 let terms = extract::tokenize_query(query);
                 let snippet = page
@@ -137,6 +216,129 @@ impl Engine {
             }
         }
         out
+    }
+
+    fn record_stat(&self, name: &str, ok: bool, elapsed_ms: f64) {
+        let mut map = self.backend_stats.lock().unwrap();
+        let s = map.entry(name.to_string()).or_default();
+        if ok {
+            s.ok += 1;
+        } else {
+            s.fail += 1;
+        }
+        s.ema_ms = s.ema_ms * 0.7 + elapsed_ms * 0.3;
+    }
+
+    fn stat_snapshot(&self, name: &str) -> BackendStat {
+        self.backend_stats
+            .lock()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Adaptive ordering for the fast sequential chain: legitimate
+    /// (non-serialized) backends first, ordered by learned success rate
+    /// then EWMA latency (config order breaks ties). Serialized/unofficial
+    /// backends ALWAYS stay last regardless of stats (policy, not perf).
+    fn adaptive_order(&self, backends: &[Arc<dyn SearchBackend>]) -> Vec<Arc<dyn SearchBackend>> {
+        let mut legit: Vec<(usize, Arc<dyn SearchBackend>)> = Vec::new();
+        let mut serial: Vec<Arc<dyn SearchBackend>> = Vec::new();
+        for (i, b) in backends.iter().enumerate() {
+            if b.serialized() {
+                serial.push(b.clone());
+            } else {
+                legit.push((i, b.clone()));
+            }
+        }
+        legit.sort_by(|(ia, a), (ib, b)| {
+            let sa = self.stat_snapshot(a.name());
+            let sb = self.stat_snapshot(b.name());
+            let rate = |s: &BackendStat| {
+                let tot = s.ok + s.fail;
+                if tot == 0 {
+                    0.5
+                } else {
+                    s.ok as f64 / tot as f64
+                }
+            };
+            rate(&sb)
+                .partial_cmp(&rate(&sa))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    sa.ema_ms
+                        .partial_cmp(&sb.ema_ms)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| ia.cmp(ib))
+        });
+        let mut out: Vec<Arc<dyn SearchBackend>> = legit.into_iter().map(|(_, b)| b).collect();
+        out.extend(serial);
+        out
+    }
+
+    pub fn backend_stats_snapshot(&self) -> std::collections::HashMap<String, BackendStat> {
+        self.backend_stats.lock().unwrap().clone()
+    }
+
+    /// One gated backend call: per-backend concurrency permit (with bounded
+    /// wait), then the search itself under min(per-backend, remaining
+    /// overall) timeout. Updates adaptive stats.
+    async fn call_backend(
+        &self,
+        b: Arc<dyn SearchBackend>,
+        query: &str,
+        count: usize,
+        lang: &str,
+        timeout_dur: Duration,
+        overall_deadline: Instant,
+    ) -> (String, Result<Vec<SearchResult>, BackendError>, bool) {
+        let name = b.name().to_string();
+        let remaining = overall_deadline.saturating_duration_since(Instant::now());
+        let effective = timeout_dur.min(remaining);
+        if effective.is_zero() {
+            return (name, Err(BackendError::Timeout), false);
+        }
+        // Gate acquisition (rate limit / per-backend concurrency).
+        let permit = match self.backend_gates.get(&name) {
+            Some(gate) => {
+                let gate = gate.clone();
+                match tokio::time::timeout(effective, gate.acquire_owned()).await {
+                    Ok(Ok(p)) => Some(p),
+                    _ => {
+                        self.record_stat(&name, false, 0.0);
+                        return (
+                            name,
+                            Err(BackendError::RateLimited {
+                                retry_after_secs: None,
+                            }),
+                            true,
+                        );
+                    }
+                }
+            }
+            None => None,
+        };
+        let started = Instant::now();
+        let result = tokio::time::timeout(effective, b.search(query, count, lang)).await;
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        let (out, is_gate) = match result {
+            Ok(Ok(hits)) => {
+                self.record_stat(&name, true, elapsed);
+                (Ok(hits), false)
+            }
+            Ok(Err(e)) => {
+                self.record_stat(&name, false, elapsed);
+                (Err(e), false)
+            }
+            Err(_) => {
+                self.record_stat(&name, false, elapsed);
+                (Err(BackendError::Timeout), false)
+            }
+        };
+        drop(permit);
+        (name, out, is_gate)
     }
 
     async fn fanout(
@@ -165,74 +367,85 @@ impl Engine {
 
         match mode {
             Mode::Fast => {
-                // Sequential fallback chain; stop at the first backend that
-                // yields enough hits (early termination) or when the overall
-                // deadline fires. Serialized backends are naturally last.
-                for b in &self.backends {
+                // Sequential ADAPTIVE chain; stop at the first backend that
+                // yields enough hits (early termination) or at the deadline.
+                for b in self.adaptive_order(&self.backends) {
                     if Instant::now() >= overall_deadline {
                         trace.push("overall_deadline".into());
                         break;
                     }
-                    match tokio::time::timeout(per_backend, b.search(query, count, lang)).await {
-                        Ok(Ok(hits)) => {
-                            trace.push(format!("{}:ok({})", b.name(), hits.len()));
+                    let (name, res, is_gate) = self
+                        .call_backend(b, query, count, lang, per_backend, overall_deadline)
+                        .await;
+                    match res {
+                        Ok(hits) => {
+                            trace.push(format!("{name}:ok({})", hits.len()));
                             let enough = hits.len() >= count;
                             lists.push(hits);
                             if enough {
                                 break;
                             }
                         }
-                        Ok(Err(e)) => {
-                            trace.push(format!("{}:{}", b.name(), e.kind()));
-                            errors.push(format!("{}: {}", b.name(), e.user_message()));
-                        }
-                        Err(_) => {
-                            trace.push(format!("{}:timeout", b.name()));
-                            errors.push(format!(
-                                "{}: timed out after {}ms",
-                                b.name(),
-                                per_backend.as_millis()
+                        Err(e) => {
+                            trace.push(format!(
+                                "{name}:{}",
+                                if is_gate { "gate_timeout" } else { e.kind() }
                             ));
+                            errors.push(format!("{name}: {}", e.user_message()));
                         }
                     }
                 }
             }
             Mode::Deep => {
-                // Parallel fan-out over non-serialized backends; serialized
-                // backends (unofficial scraping) run afterwards, one at a
-                // time, if the overall deadline still allows. The trait
-                // contract is enforced here, not just inside the DDG gate.
+                // Parallel fan-out over non-serialized backends with early
+                // termination once enough fused material is in hand;
+                // serialized backends afterwards (trait contract enforced).
                 let deadline = overall_deadline;
                 let (parallel, serial): (Vec<_>, Vec<_>) =
                     self.backends.iter().partition(|b| !b.serialized());
                 let mut futs = futures_util::stream::FuturesUnordered::new();
                 for b in &parallel {
                     let b: Arc<dyn SearchBackend> = (*b).clone();
+                    let engine = self;
                     let q = query.to_string();
                     let l = lang.to_string();
                     futs.push(async move {
-                        let r = tokio::time::timeout(per_backend, b.search(&q, count, &l)).await;
-                        (b.name().to_string(), r)
+                        engine
+                            .call_backend(b, &q, count, &l, per_backend, deadline)
+                            .await
                     });
                 }
                 use futures_util::StreamExt;
+                let mut total_hits = 0usize;
+                let mut successes = 0usize;
                 loop {
                     if futs.is_empty() || Instant::now() >= deadline {
                         break;
                     }
                     let remain = deadline.duration_since(Instant::now());
                     match tokio::time::timeout(remain, futs.next()).await {
-                        Ok(Some((name, Ok(Ok(hits))))) => {
+                        Ok(Some((name, Ok(hits), is_gate))) => {
+                            total_hits += hits.len();
+                            successes += 1;
                             trace.push(format!("{name}:ok({})", hits.len()));
                             lists.push(hits);
+                            // Adaptive early termination: >=2 backends agree
+                            // and we have 4x the requested material — remaining
+                            // slow backends cannot change the fused top-count
+                            // enough to justify their latency (reviewed tradeoff,
+                            // trace records the exit).
+                            if successes >= 2 && total_hits >= count.saturating_mul(4) {
+                                trace.push("deep_early_exit".into());
+                                break;
+                            }
+                            let _ = is_gate;
                         }
-                        Ok(Some((name, Ok(Err(e))))) => {
-                            trace.push(format!("{name}:{}", e.kind()));
+                        Ok(Some((name, Err(e), is_gate))) => {
+                            trace.push(format!(
+                                "{name}:{}",
+                                if is_gate { "gate_timeout" } else { e.kind() }
+                            ));
                             errors.push(format!("{name}: {}", e.user_message()));
-                        }
-                        Ok(Some((name, Err(_)))) => {
-                            trace.push(format!("{name}:timeout"));
-                            errors.push(format!("{name}: timed out"));
                         }
                         Ok(None) => break,
                         Err(_) => break,
@@ -243,19 +456,21 @@ impl Engine {
                         trace.push(format!("{}:skipped_deadline", b.name()));
                         break;
                     }
-                    let remain = deadline.duration_since(Instant::now()).min(per_backend);
-                    match tokio::time::timeout(remain, b.search(query, count, lang)).await {
-                        Ok(Ok(hits)) => {
-                            trace.push(format!("{}:ok({})", b.name(), hits.len()));
+                    let b: Arc<dyn SearchBackend> = (*b).clone();
+                    let (name, res, is_gate) = self
+                        .call_backend(b, query, count, lang, per_backend, deadline)
+                        .await;
+                    match res {
+                        Ok(hits) => {
+                            trace.push(format!("{name}:ok({})", hits.len()));
                             lists.push(hits);
                         }
-                        Ok(Err(e)) => {
-                            trace.push(format!("{}:{}", b.name(), e.kind()));
-                            errors.push(format!("{}: {}", b.name(), e.user_message()));
-                        }
-                        Err(_) => {
-                            trace.push(format!("{}:timeout", b.name()));
-                            errors.push(format!("{}: timed out", b.name()));
+                        Err(e) => {
+                            trace.push(format!(
+                                "{name}:{}",
+                                if is_gate { "gate_timeout" } else { e.kind() }
+                            ));
+                            errors.push(format!("{name}: {}", e.user_message()));
                         }
                     }
                 }
@@ -269,13 +484,14 @@ impl Engine {
                 errors.join("; ")
             };
             return Err(format!(
-                "search failed — {detail}. Trace: {}.",
+                "search failed \u{2014} {detail}. Trace: {}.",
                 trace.join(", ")
             ));
         }
         Ok((lists, trace))
     }
 
+    #[allow(clippy::too_many_arguments)] // orchestration entry point; params are the documented tool surface
     pub async fn web_search(
         &self,
         query: &str,
@@ -284,11 +500,24 @@ impl Engine {
         lang: Option<&str>,
         mode: Mode,
         token_budget: Option<usize>,
+        doc_version: Option<&str>,
     ) -> Result<SearchOutput, String> {
         let query = query.trim();
         if query.is_empty() {
             return Err("query must be non-empty".into());
         }
+        if query.chars().count() > self.cfg.max_query_chars {
+            return Err(format!(
+                "query exceeds {} characters (hard limit)",
+                self.cfg.max_query_chars
+            ));
+        }
+        // Query router: explicit category wins; General is inferred.
+        let category = if category == Category::General {
+            rank::infer_category(query, doc_version)
+        } else {
+            category
+        };
         let count = count.unwrap_or(8).clamp(1, 20);
         let lang = lang.unwrap_or("");
         // Hard ceiling: caller budgets are clamped (a prompt-induced huge
@@ -296,7 +525,7 @@ impl Engine {
         let budget = token_budget
             .unwrap_or(self.cfg.default_search_tokens)
             .clamp(200, 8000);
-        let key = self.cache_key(query, lang, category, count, mode);
+        let key = self.cache_key(query, lang, category, count, mode, doc_version);
 
         if let Some(cached) = self.cache.get_search(&key) {
             let results: Vec<SearchResult> = cached.iter().take(count).cloned().collect();
@@ -324,11 +553,21 @@ impl Engine {
         // entry is released — closing the duplicate-leader race window.
         let key_for_leader = key.clone();
         let trace_for_leader = trace_slot.clone();
+        let search_sem = self.search_sem.clone();
+        let queue_timeout = Duration::from_secs(self.cfg.queue_timeout_secs);
         let call = self.flight.do_call(key.clone(), || {
             let q = q.clone();
             let l = l.clone();
             let trace_for_leader = trace_for_leader.clone();
+            let search_sem = search_sem.clone();
             async move {
+                // Backpressure: leaders (not followers) hold a search slot;
+                // waiting is bounded — a full queue fails fast with a
+                // retryable error instead of piling up tasks.
+                let _slot = tokio::time::timeout(queue_timeout, search_sem.acquire_owned())
+                    .await
+                    .map_err(|_| "search queue full (backpressure): retry shortly".to_string())?
+                    .map_err(|_| "search gate closed".to_string())?;
                 let (mut lists, trace) = this.fanout(&q, c, &l, mode).await?;
                 *trace_for_leader.lock().unwrap() = trace;
                 // Local full-text hits over the page cache join fusion as
@@ -337,9 +576,11 @@ impl Engine {
                 if !local.is_empty() {
                     lists.push(local);
                 }
-                let ranked = rank::rank_results_for_query(&lists, category, &q);
+                let ranked =
+                    rank::rank_results_for_query_version(&lists, category, &q, doc_version);
                 this.cache
                     .put_search(&key_for_leader, &ranked, this.cfg.search_ttl_secs);
+                this.cache.enforce_capacity(this.cfg.cache_max_bytes);
                 Ok(ranked)
             }
         });
@@ -364,6 +605,7 @@ impl Engine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn batch_search(
         &self,
         queries: &[String],
@@ -372,7 +614,19 @@ impl Engine {
         lang: Option<&str>,
         mode: Mode,
         token_budget: Option<usize>,
+        doc_version: Option<&str>,
     ) -> Result<Vec<Result<SearchOutput, String>>, String> {
+        if queries.len() > 32 {
+            return Err("batch_search accepts at most 32 queries (hard limit)".into());
+        }
+        for q in queries {
+            if q.chars().count() > self.cfg.max_query_chars {
+                return Err(format!(
+                    "a batch query exceeds {} characters (hard limit)",
+                    self.cfg.max_query_chars
+                ));
+            }
+        }
         use futures_util::StreamExt;
         // Per-query budgets are clamped so one batch cannot balloon context:
         // total estimated output is capped at ~12,000 tokens across the batch.
@@ -388,7 +642,15 @@ impl Engine {
             futs.push(async move {
                 let _permit = sem.acquire_owned().await;
                 let r = self
-                    .web_search(&q, count, category, lang, mode, effective_budget)
+                    .web_search(
+                        &q,
+                        count,
+                        category,
+                        lang,
+                        mode,
+                        effective_budget,
+                        doc_version,
+                    )
                     .await;
                 (i, r)
             });
@@ -418,53 +680,137 @@ impl Engine {
         let budget = token_budget
             .unwrap_or(self.cfg.default_fetch_tokens)
             .clamp(200, 12000);
+        if url.chars().count() > self.cfg.max_url_chars {
+            return Err(format!(
+                "URL exceeds {} characters (hard limit)",
+                self.cfg.max_url_chars
+            ));
+        }
         let canonical = crate::urlutil::canonicalize(url);
-        let (title, text, final_url, from_cache) = if let Some(page) =
-            self.cache.get_page(&canonical)
-        {
-            // Cache hits must re-pass today's SSRF/robots policy: a DB written
-            // under laxer host config must not bypass current guards (M3).
-            self.fetcher.check_allowed(&parsed).await?;
-            (
-                page.title.clone(),
-                page.text.clone(),
-                page.url.clone(),
-                true,
-            )
-        } else {
-            let _permit = tokio::time::timeout(Duration::from_secs(5), self.fetch_sem.acquire())
-                .await
-                .map_err(|_| "fetch queue timed out (too many concurrent fetches)".to_string())?
-                .map_err(|_| "fetch gate closed".to_string())?;
-            let fetched = self.fetcher.fetch_url(url).await?;
-            let final_url = fetched.final_url.clone();
-            let (title, text) = if fetched.is_html {
-                let html_owned = String::from_utf8_lossy(&fetched.body).into_owned();
-                let base = final_url.clone();
-                let ex =
-                    tokio::task::spawn_blocking(move || extract::extract_html(&html_owned, &base))
-                        .await
-                        .map_err(|e| format!("extraction task failed: {e}"))?;
-                (ex.title, ex.text)
+        let now = crate::cache::now_secs();
+        // --- Cache lookup with integrity + policy revalidation ---
+        // Integrity: stored final URL must canonicalize to the row key.
+        // Policy: fresh hits re-pass SSRF (incl. DNS re-resolution) and
+        // robots checks for BOTH the requested and the stored final URL.
+        let mut expired_page: Option<std::sync::Arc<crate::cache::CachedPage>> = None;
+        let mut fresh_data: Option<FetchedData> = None;
+        if let Some(page) = self.cache.get_page_any(&canonical) {
+            if crate::urlutil::canonicalize(&page.url) != page.canonical {
+                self.cache.evict_page(&canonical);
+            } else if page.expires_at > now {
+                self.fetcher.check_allowed(&parsed).await?;
+                if let Ok(final_parsed) = url::Url::parse(&page.url) {
+                    self.fetcher.check_allowed(&final_parsed).await?;
+                }
+                fresh_data = Some(FetchedData {
+                    title: page.title.clone(),
+                    text: page.text.clone(),
+                    final_url: page.url.clone(),
+                    from_cache: true,
+                });
             } else {
-                (
-                    final_url.clone(),
-                    String::from_utf8_lossy(&fetched.body).into_owned(),
-                )
-            };
-            if text.trim().is_empty() {
-                return Err("page yielded no readable text (script-heavy/SPA page?). SearchSpool does not render JavaScript.".into());
+                expired_page = Some(page);
             }
-            self.cache.put_page(
-                &final_url,
-                &crate::urlutil::canonicalize(&final_url),
-                &title,
-                &text,
-                &fetched.body,
-                self.cfg.page_ttl_secs,
+        }
+        let data: FetchedData = if let Some(d) = fresh_data {
+            d
+        } else {
+            // Fetch singleflight: parallel agents fetching the same URL
+            // share one network fetch + extraction; the leader also
+            // performs conditional revalidation (ETag/Last-Modified)
+            // for expired rows and writes the cache before releasing.
+            let validators = expired_page
+                .as_ref()
+                .map(|pg| crate::fetch::FetchValidators {
+                    etag: pg.etag.clone(),
+                    last_modified: pg.last_modified.clone(),
+                });
+            let leader_url = url.to_string();
+            let leader_page = expired_page.clone();
+            let fetcher = self.fetcher.clone();
+            let cache = self.cache.clone();
+            let page_ttl_cfg = self.cfg.page_ttl_secs;
+            let cache_max = self.cfg.cache_max_bytes;
+            let extract_timeout = Duration::from_secs(self.cfg.extract_timeout_secs);
+            let overall = Duration::from_secs(
+                self.cfg.fetch_timeout_secs
+                    + self.cfg.extract_timeout_secs
+                    + self.cfg.queue_timeout_secs
+                    + 5,
             );
-            (title, text, final_url, false)
+            let call = self.fetch_flight.do_call(canonical.clone(), || {
+                let url = leader_url.clone();
+                let leader_page = leader_page.clone();
+                let fetcher = fetcher.clone();
+                let cache = cache.clone();
+                let validators = validators.clone();
+                async move {
+                    let fetched = fetcher.fetch_url_cond(&url, validators.as_ref()).await?;
+                    if fetched.not_modified {
+                        let Some(page) = leader_page else {
+                            return Err("304 without cached page".into());
+                        };
+                        let ttl = fetched.cache_max_age().map(|m| m.min(page_ttl_cfg)).unwrap_or(page_ttl_cfg);
+                        cache.touch_page(&page.canonical, ttl);
+                        return Ok(FetchedData {
+                            title: page.title.clone(),
+                            text: page.text.clone(),
+                            final_url: page.url.clone(),
+                            from_cache: true,
+                        });
+                    }
+                    let final_url = fetched.final_url.clone();
+                    let (title, text) = if fetched.is_html {
+                        let html_owned = String::from_utf8_lossy(&fetched.body).into_owned();
+                        let base = final_url.clone();
+                        let ex = tokio::time::timeout(
+                            extract_timeout,
+                            tokio::task::spawn_blocking(move || extract::extract_html(&html_owned, &base)),
+                        )
+                        .await
+                        .map_err(|_| "extraction timed out".to_string())?
+                        .map_err(|e| format!("extraction task failed: {e}"))?;
+                        (ex.title, ex.text)
+                    } else {
+                        (
+                            final_url.clone(),
+                            String::from_utf8_lossy(&fetched.body).into_owned(),
+                        )
+                    };
+                    if text.trim().is_empty() {
+                        return Err("page yielded no readable text (script-heavy/SPA page?). SearchSpool does not render JavaScript.".into());
+                    }
+                    if !fetched.cache_no_store() {
+                        let ttl = fetched.cache_max_age().map(|m| m.min(page_ttl_cfg)).unwrap_or(page_ttl_cfg);
+                        let raw_body = fetched.body.clone();
+                        let put_cache = cache.clone();
+                        let f_url = final_url.clone();
+                        let f_canon = crate::urlutil::canonicalize(&final_url);
+                        let f_title = title.clone();
+                        let f_text = text.clone();
+                        let etag = fetched.etag.clone();
+                        let lm = fetched.last_modified.clone();
+                        // DB write (zstd + transaction) off the reactor, bounded.
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            tokio::task::spawn_blocking(move || {
+                                put_cache.put_page_full(&crate::cache::PagePut { url: &f_url, canonical: &f_canon, title: &f_title, text: &f_text, raw: &raw_body, ttl_secs: ttl, etag: etag.as_deref(), last_modified: lm.as_deref(), provider: "web_fetch" });
+                            }),
+                        )
+                        .await;
+                        cache.enforce_capacity(cache_max);
+                    }
+                    Ok(FetchedData { title, text, final_url, from_cache: false })
+                }
+            });
+            let arc = match tokio::time::timeout(overall, call).await {
+                Ok(r) => r?,
+                Err(_) => return Err("fetch timed out (overall deadline)".into()),
+            };
+            (*arc).clone()
         };
+        let (title, text, final_url, from_cache) =
+            (data.title, data.text, data.final_url, data.from_cache);
         let total = extract::estimate_tokens(&text);
         // Title is page-controlled and sits OUTSIDE the untrusted delimiter:
         // collapse all whitespace/newlines and cap length (review M-4).
@@ -525,14 +871,21 @@ impl Engine {
 /// Format search results compactly under a token budget: shrink snippets
 /// from the tail, drop lowest-ranked results, never exceed budget by much.
 pub fn format_results(results: &[SearchResult], budget_tokens: usize) -> String {
+    // Provenance rule: source URLs are NEVER truncated in rendered output
+    // (a truncated URL is a broken citation). When even a minimal hit
+    // (short title/snippet, full URL) cannot fit the budget, the hit is
+    // dropped and counted in an explicit omission note.
     let mut shown: Vec<SearchResult> = results.to_vec();
     loop {
-        let text = render_results(&shown);
+        let mut text = render_results(&shown);
+        let dropped = results.len() - shown.len();
+        if dropped > 0 {
+            text.push_str(&format!("\n[+{dropped} more omitted: token budget]"));
+        }
         if extract::estimate_tokens(&text) <= budget_tokens || shown.is_empty() {
             return text;
         }
         if shown.len() > 1 {
-            // Shrink the last snippet first; drop results only when tiny.
             if shown.last().map(|l| l.snippet.chars().count()).unwrap_or(0) > 40 {
                 let last = shown.last_mut().unwrap();
                 let keep = (last.snippet.chars().count() as f64 * 0.6) as usize;
@@ -542,15 +895,9 @@ pub fn format_results(results: &[SearchResult], budget_tokens: usize) -> String 
                 shown.pop();
             }
         } else {
-            // Single result: shrink snippet, then title — never return an
-            // over-budget single block whole (review M2).
-            let (snip_len, title_len, url_len) = {
+            let (snip_len, title_len) = {
                 let l = &shown[0];
-                (
-                    l.snippet.chars().count(),
-                    l.title.chars().count(),
-                    l.url.chars().count(),
-                )
+                (l.snippet.chars().count(), l.title.chars().count())
             };
             if snip_len > 40 {
                 let last = &mut shown[0];
@@ -562,16 +909,10 @@ pub fn format_results(results: &[SearchResult], budget_tokens: usize) -> String 
                 let keep = (title_len as f64 * 0.6) as usize;
                 last.title = last.title.chars().take(keep).collect();
                 last.title.push('\u{2026}');
-            } else if url_len > 40 {
-                // Giant URL alone can blow the budget (review M-2): shrink
-                // the DISPLAYED url (stored result in `results` is intact;
-                // only this rendered text is truncated).
-                let last = &mut shown[0];
-                let keep = (url_len as f64 * 0.6) as usize;
-                last.url = last.url.chars().take(keep).collect();
-                last.url.push('\u{2026}');
             } else {
-                return text;
+                // Full URL alone busts the budget: drop the hit (counted
+                // in the omission note) rather than truncate its URL.
+                shown.pop();
             }
         }
     }
@@ -624,12 +965,52 @@ mod tests {
         );
         let out = format_results(&[r], 200);
         assert!(
+            !out.contains("aaaa"),
+            "giant URL must be dropped, not truncated: {}",
+            out.chars().take(120).collect::<String>()
+        );
+        assert!(out.contains("omitted"), "omission must be explicit: {out}");
+        assert!(
             extract::estimate_tokens(&out) <= 200,
             "est={} out={}",
             extract::estimate_tokens(&out),
             out.chars().take(200).collect::<String>()
         );
     }
+    #[test]
+    fn adaptive_order_prefers_successful_fast_backend_serialized_last() {
+        let cfg = Config {
+            searxng_urls: vec!["http://a.invalid".into(), "http://b.invalid".into()],
+            brave_api_key: Some("k".into()),
+            allow_unofficial_scrape: true,
+            ..Default::default()
+        };
+        let engine = Engine::build_in_memory(cfg).unwrap();
+        let names = engine.backend_names();
+        assert_eq!(names.len(), 4, "{names:?}"); // searxng a, searxng b, brave, ddg
+        let (a, b) = (names[0].clone(), names[1].clone());
+        // b fails repeatedly; a succeeds fast.
+        for _ in 0..6 {
+            engine.record_stat(&b, false, 900.0);
+        }
+        engine.record_stat(&a, true, 10.0);
+        let order = engine.adaptive_order(&engine.backends);
+        let order_names: Vec<String> = order.iter().map(|x| x.name().to_string()).collect();
+        assert_eq!(
+            order_names[0], a,
+            "successful fast backend first: {order_names:?}"
+        );
+        assert_eq!(
+            order_names.last().unwrap(),
+            "ddg-unofficial",
+            "serialized backend always last"
+        );
+
+        // Router: general queries are inferred, explicit wins (engine-level
+        // routing tested via infer_category in rank tests).
+        let _ = engine.backend_stats_snapshot();
+    }
+
     #[test]
     fn format_results_bounds_giant_title_and_snippet() {
         let r = SearchResult::new(

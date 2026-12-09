@@ -52,3 +52,39 @@ Fetch output SHALL separate provenance (final URL, title) from the body
 and SHALL wrap the body in a per-response unpredictable delimiter
 labelled as untrusted data. Tools SHALL be read-only. Labelling SHALL
 NOT be represented as eliminating prompt injection.
+
+### Requirement: Threaded overall deadline
+
+Each fetch SHALL have one overall deadline spanning DNS (bounded by
+min(5s, remaining)), robots.txt fetching (a slice of the same deadline,
+never a fresh one), every redirect hop (per-request timeout =
+remaining, recomputed after DNS) and the body-read loop (checked per
+chunk). Extraction and cache writes SHALL run with wall-clock timeouts
+in blocking tasks.
+
+### Requirement: SSRF-preserving connection pooling
+
+HTTP clients SHALL be pooled per (host, validated address) with the
+DNS pin bound at client build (`resolve(host, addr)`), so connection
+reuse never weakens SSRF validation. Proxies SHALL remain disabled.
+
+### Requirement: Fetch and robots singleflight
+
+Concurrent fetches of the same canonical URL SHALL coalesce into one
+upstream fetch and extraction. Concurrent robots.txt checks for one
+origin SHALL coalesce into one robots fetch.
+
+### Requirement: Conditional revalidation and Cache-Control
+
+Cached pages SHALL store ETag/Last-Modified. Expired rows SHALL be
+revalidated conditionally; a 304 SHALL refresh expiry honoring
+`Cache-Control: max-age` (capped by config) and serve the cached copy.
+`no-store` responses SHALL NOT be cached.
+
+### Requirement: Cache-hit integrity and policy revalidation
+
+Before serving a cached page, the engine SHALL verify the stored final
+URL canonicalizes to the row key (else evict and refetch) and SHALL
+re-run full policy checks (literal validation, DNS re-resolution
+refusing any non-public answer, robots) on both the requested and the
+stored final URL.

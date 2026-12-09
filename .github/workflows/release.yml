@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (must already exist), e.g. v0.1.0; push a v* tag to cut a new release"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Determine tag and version
+        id: meta
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+      - name: Build and stage (stdio)
+        run: |
+          cargo build --release --locked --target "${{ matrix.target }}"
+          bin="target/${{ matrix.target }}/release/searchspool"
+          ext=""
+          if [ -f "$bin.exe" ]; then bin="$bin.exe"; ext=".exe"; fi
+          mkdir -p dist
+          cp "$bin" "dist/searchspool-${{ steps.meta.outputs.version }}-${{ matrix.target }}-stdio$ext"
+      - name: Build and stage (http)
+        run: |
+          cargo build --release --locked --features http --target "${{ matrix.target }}"
+          bin="target/${{ matrix.target }}/release/searchspool"
+          ext=""
+          if [ -f "$bin.exe" ]; then bin="$bin.exe"; ext=".exe"; fi
+          mkdir -p dist
+          cp "$bin" "dist/searchspool-${{ steps.meta.outputs.version }}-${{ matrix.target }}-http$ext"
+      - name: Smoke test (--version)
+        run: ./target/${{ matrix.target }}/release/searchspool --version
+      - name: Upload assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          sha256sum searchspool-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create release and upload assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "SearchSpool $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" dist/searchspool-* dist/SHA256SUMS --clobber

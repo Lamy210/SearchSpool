@@ -46,6 +46,13 @@ pub struct CachedPage {
     pub title: String,
     pub text: String,
     pub fetched_at: i64,
+    pub expires_at: i64,
+    /// Conditional-GET validators stored with the page.
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    /// Provider/fetch fingerprint: where this cached copy came from
+    /// ("web_fetch" today; kept separate from the dedup key below).
+    pub provider: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -58,11 +65,63 @@ pub struct CacheStats {
 
 pub struct SearchCache {
     db: Mutex<Connection>,
+    puts_since_evict_check: std::sync::atomic::AtomicU64,
     // L1 values carry the DB expiry epoch secs: an L1 hit must never
     // outlive its DB row TTL (builder TTL is only an eviction horizon).
     l1_search: moka::sync::Cache<String, (std::sync::Arc<Vec<SearchResult>>, i64)>,
     l1_page: moka::sync::Cache<String, (std::sync::Arc<CachedPage>, i64)>,
 }
+
+/// Additive schema migration for pages(): etag/last_modified/provider
+/// columns on databases created by older builds. Idempotent.
+fn migrate_pages_schema(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(pages)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    drop(stmt);
+    for (name, ddl) in [
+        ("etag", "ALTER TABLE pages ADD COLUMN etag TEXT"),
+        (
+            "last_modified",
+            "ALTER TABLE pages ADD COLUMN last_modified TEXT",
+        ),
+        (
+            "provider",
+            "ALTER TABLE pages ADD COLUMN provider TEXT NOT NULL DEFAULT 'web_fetch'",
+        ),
+    ] {
+        if !cols.iter().any(|c| c == name) {
+            conn.execute(ddl, [])?;
+        }
+    }
+    Ok(())
+}
+
+/// Parameters for put_page_full (avoids a 10-argument signature).
+pub struct PagePut<'a> {
+    pub url: &'a str,
+    pub canonical: &'a str,
+    pub title: &'a str,
+    pub text: &'a str,
+    pub raw: &'a [u8],
+    pub ttl_secs: i64,
+    pub etag: Option<&'a str>,
+    pub last_modified: Option<&'a str>,
+    pub provider: &'a str,
+}
+
+type PageRow = (
+    String,
+    String,
+    Vec<u8>,
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    String,
+);
 
 impl SearchCache {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -89,8 +148,10 @@ impl SearchCache {
              CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(
                 canonical UNINDEXED, title, text, tokenize='trigram');",
         )?;
+        migrate_pages_schema(&conn)?;
         Ok(Self {
             db: Mutex::new(conn),
+            puts_since_evict_check: std::sync::atomic::AtomicU64::new(0),
             // Weighed by approximate KiB so L1 is memory-bounded, not just
             // entry-bounded (512 huge pages must not mean 512 MB).
             l1_search: moka::sync::Cache::builder()
@@ -122,12 +183,13 @@ impl SearchCache {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(
             "CREATE TABLE pages(canonical TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL,
-                text_zstd BLOB NOT NULL, raw_hash BLOB NOT NULL, fetched_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+                text_zstd BLOB NOT NULL, raw_hash BLOB NOT NULL, fetched_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, etag TEXT, last_modified TEXT, provider TEXT NOT NULL DEFAULT 'web_fetch');
              CREATE TABLE searches(query_key TEXT PRIMARY KEY, results_zstd BLOB NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
              CREATE VIRTUAL TABLE pages_fts USING fts5(canonical UNINDEXED, title, text, tokenize='trigram');",
         )?;
         Ok(Self {
             db: Mutex::new(conn),
+            puts_since_evict_check: std::sync::atomic::AtomicU64::new(0),
             l1_search: moka::sync::Cache::builder()
                 .max_capacity(16 * 1024)
                 .weigher(
@@ -194,6 +256,57 @@ impl SearchCache {
         );
     }
 
+    fn row_to_page(&self, canonical: &str, row: PageRow) -> Option<std::sync::Arc<CachedPage>> {
+        let (url, title, blob, fetched_at, expires_at, etag, last_modified, provider) = row;
+        let text = String::from_utf8(zstd_decompress(&blob).ok()?).ok()?;
+        Some(std::sync::Arc::new(CachedPage {
+            url,
+            canonical: canonical.to_string(),
+            title,
+            text,
+            fetched_at,
+            expires_at,
+            etag,
+            last_modified,
+            provider,
+        }))
+    }
+
+    fn query_page_row(
+        &self,
+        canonical: &str,
+        only_fresh: bool,
+    ) -> Option<std::sync::Arc<CachedPage>> {
+        let row = {
+            let conn = self.db.lock().ok()?;
+            let sql = if only_fresh {
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider FROM pages WHERE canonical=?1 AND expires_at>?2"
+            } else {
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider FROM pages WHERE canonical=?1"
+            };
+            let get = |r: &rusqlite::Row| -> rusqlite::Result<PageRow> {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get::<_, Option<String>>(7)?
+                        .unwrap_or_else(|| "web_fetch".to_string()),
+                ))
+            };
+            if only_fresh {
+                conn.query_row(sql, params![canonical, now_secs()], get)
+                    .ok()?
+            } else {
+                conn.query_row(sql, params![canonical], get).ok()?
+            }
+        };
+        self.row_to_page(canonical, row)
+    }
+
     pub fn get_page(&self, canonical: &str) -> Option<std::sync::Arc<CachedPage>> {
         if let Some((v, exp)) = self.l1_page.get(canonical) {
             if exp > now_secs() {
@@ -201,34 +314,130 @@ impl SearchCache {
             }
             self.l1_page.invalidate(canonical);
         }
-        let (url, title, blob, fetched_at, expires_at) = {
-            let conn = self.db.lock().ok()?;
-            conn.query_row(
-                "SELECT url,title,text_zstd,fetched_at,expires_at FROM pages WHERE canonical=?1 AND expires_at>?2",
-                params![canonical, now_secs()],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, Vec<u8>>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, i64>(4)?,
-                    ))
-                },
-            )
-            .ok()?
-        };
-        let text = String::from_utf8(zstd_decompress(&blob).ok()?).ok()?;
-        let page = std::sync::Arc::new(CachedPage {
-            url,
-            canonical: canonical.to_string(),
-            title,
-            text,
-            fetched_at,
-        });
+        let page = self.query_page_row(canonical, true)?;
         self.l1_page
-            .insert(canonical.to_string(), (page.clone(), expires_at));
+            .insert(canonical.to_string(), (page.clone(), page.expires_at));
         Some(page)
+    }
+
+    /// Fetch a page row INCLUDING expired rows (for conditional revalidation
+    /// with stored ETag/Last-Modified). DB is authoritative here.
+    pub fn get_page_any(&self, canonical: &str) -> Option<std::sync::Arc<CachedPage>> {
+        self.query_page_row(canonical, false)
+    }
+
+    /// Refresh expiry after a 304 revalidation (and refresh L1 tuple).
+    pub fn touch_page(&self, canonical: &str, ttl_secs: i64) {
+        let now = now_secs();
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "UPDATE pages SET expires_at=?1 WHERE canonical=?2",
+                params![now + ttl_secs, canonical],
+            );
+        }
+        if let Some((v, _)) = self.l1_page.get(canonical) {
+            self.l1_page
+                .insert(canonical.to_string(), (v, now + ttl_secs));
+        }
+    }
+
+    /// Remove a page row + FTS entry + L1 (integrity/policy eviction).
+    pub fn evict_page(&self, canonical: &str) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "DELETE FROM pages_fts WHERE canonical=?1",
+                params![canonical],
+            );
+            let _ = conn.execute("DELETE FROM pages WHERE canonical=?1", params![canonical]);
+        }
+        self.l1_page.invalidate(canonical);
+    }
+
+    /// Drop only the L1 entry (benchmark cold-path measurement).
+    pub fn invalidate_page_l1(&self, canonical: &str) {
+        self.l1_page.invalidate(canonical);
+    }
+
+    fn db_bytes(&self) -> i64 {
+        let Ok(conn) = self.db.lock() else { return 0 };
+        let pc: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap_or(0);
+        let ps: i64 = conn
+            .query_row("PRAGMA page_size", [], |r| r.get(0))
+            .unwrap_or(0);
+        pc * ps
+    }
+
+    /// Throttled capacity enforcement (checked every 32 puts).
+    pub fn enforce_capacity(&self, max_bytes: i64) {
+        if max_bytes <= 0 {
+            return;
+        }
+        let n = self
+            .puts_since_evict_check
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        if !n.is_multiple_of(32) {
+            return;
+        }
+        self.enforce_capacity_now(max_bytes);
+    }
+
+    /// Evict oldest pages/searches (with their FTS rows) until the DB file
+    /// is within `max_bytes` or nothing remains to evict.
+    pub fn enforce_capacity_now(&self, max_bytes: i64) {
+        if max_bytes <= 0 {
+            return;
+        }
+        for _ in 0..32 {
+            if self.db_bytes() <= max_bytes {
+                return;
+            }
+            let evicted_pages: Vec<String> = {
+                let Ok(mut conn) = self.db.lock() else { return };
+                let Ok(tx) = conn.transaction() else { return };
+                let cans: Vec<String> = {
+                    let mut stmt = match tx
+                        .prepare("SELECT canonical FROM pages ORDER BY fetched_at ASC LIMIT 100")
+                    {
+                        Ok(s) => s,
+                        Err(_) => return,
+                    };
+                    let mut out: Vec<String> = Vec::new();
+                    if let Ok(mut rows) = stmt.query([]) {
+                        while let Ok(Some(row)) = rows.next() {
+                            if let Ok(c) = row.get::<_, String>(0) {
+                                out.push(c);
+                            }
+                        }
+                    }
+                    out
+                };
+                for c in &cans {
+                    let _ = tx.execute("DELETE FROM pages_fts WHERE canonical=?1", params![c]);
+                    let _ = tx.execute("DELETE FROM pages WHERE canonical=?1", params![c]);
+                }
+                let _ = tx.execute(
+                    "DELETE FROM searches WHERE query_key IN (SELECT query_key FROM searches ORDER BY created_at ASC LIMIT 100)",
+                    [],
+                );
+                let _ = tx.commit();
+                cans
+            };
+            for c in &evicted_pages {
+                self.l1_page.invalidate(c);
+            }
+            if evicted_pages.is_empty() {
+                // No pages left; searches were trimmed above — loop rechecks size.
+                if self.db_bytes() > max_bytes {
+                    if let Ok(conn) = self.db.lock() {
+                        let _ = conn.execute("DELETE FROM searches", []);
+                    }
+                }
+                return;
+            }
+        }
     }
 
     /// Store a fetched+extracted page. Identical raw content (BLAKE3) is a
@@ -242,12 +451,37 @@ impl SearchCache {
         raw: &[u8],
         ttl_secs: i64,
     ) {
+        self.put_page_full(&PagePut {
+            url,
+            canonical,
+            title,
+            text,
+            raw,
+            ttl_secs,
+            etag: None,
+            last_modified: None,
+            provider: "web_fetch",
+        });
+    }
+
+    pub fn put_page_full(&self, page: &PagePut<'_>) {
+        let (url, canonical, title, text, raw, ttl_secs, etag, last_modified, provider) = (
+            page.url,
+            page.canonical,
+            page.title,
+            page.text,
+            page.raw,
+            page.ttl_secs,
+            page.etag,
+            page.last_modified,
+            page.provider,
+        );
         let raw_hash = blake3::hash(raw).as_bytes().to_vec();
         let Ok(comp) = zstd_compress(text.as_bytes()) else {
             return;
         };
         let now = now_secs();
-        if let Ok(conn) = self.db.lock() {
+        if let Ok(mut conn) = self.db.lock() {
             let same: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM pages WHERE canonical=?1 AND raw_hash=?2)",
@@ -257,23 +491,32 @@ impl SearchCache {
                 .unwrap_or(false);
             if same {
                 let _ = conn.execute(
-                    "UPDATE pages SET fetched_at=?1, expires_at=?2 WHERE canonical=?3",
-                    params![now, now + ttl_secs, canonical],
+                    "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6 WHERE canonical=?3",
+                    params![now, now + ttl_secs, canonical, etag, last_modified, provider],
                 );
+                if let Some((v, _)) = self.l1_page.get(canonical) {
+                    self.l1_page
+                        .insert(canonical.to_string(), (v, now + ttl_secs));
+                }
                 return;
             }
-            let _ = conn.execute(
-                "INSERT OR REPLACE INTO pages(canonical,url,title,text_zstd,raw_hash,fetched_at,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![canonical, url, title, comp, raw_hash, now, now + ttl_secs],
-            );
-            let _ = conn.execute(
-                "DELETE FROM pages_fts WHERE canonical=?1",
-                params![canonical],
-            );
-            let _ = conn.execute(
-                "INSERT INTO pages_fts(canonical,title,text) VALUES(?1,?2,?3)",
-                params![canonical, title, text],
-            );
+            // Page row + FTS update atomically (a crash must not leave an
+            // FTS entry pointing at a missing/replaced page).
+            if let Ok(tx) = conn.transaction() {
+                let _ = tx.execute(
+                    "INSERT OR REPLACE INTO pages(canonical,url,title,text_zstd,raw_hash,fetched_at,expires_at,etag,last_modified,provider) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                    params![canonical, url, title, comp, raw_hash, now, now + ttl_secs, etag, last_modified, provider],
+                );
+                let _ = tx.execute(
+                    "DELETE FROM pages_fts WHERE canonical=?1",
+                    params![canonical],
+                );
+                let _ = tx.execute(
+                    "INSERT INTO pages_fts(canonical,title,text) VALUES(?1,?2,?3)",
+                    params![canonical, title, text],
+                );
+                let _ = tx.commit();
+            }
         }
         self.l1_page.insert(
             canonical.to_string(),
@@ -284,6 +527,10 @@ impl SearchCache {
                     title: title.to_string(),
                     text: text.to_string(),
                     fetched_at: now,
+                    expires_at: now + ttl_secs,
+                    etag: etag.map(|s| s.to_string()),
+                    last_modified: last_modified.map(|s| s.to_string()),
+                    provider: provider.to_string(),
                 }),
                 now + ttl_secs,
             ),
@@ -385,6 +632,22 @@ mod tests {
         assert!(hits.contains(&canon), "fts hits: {hits:?}");
         assert_eq!(c.stats().pages, 1);
     }
+    #[test]
+    fn capacity_eviction_removes_oldest_pages() {
+        let c = SearchCache::open_in_memory().unwrap();
+        for i in 0..5 {
+            let url = format!("https://example.com/p{i}");
+            let canon = crate::urlutil::canonicalize(&url);
+            c.put_page(&url, &canon, "T", "tokio async text", b"raw-bytes", 3600);
+        }
+        assert_eq!(c.stats().pages, 5);
+        c.enforce_capacity_now(1); // 1 byte cap: everything must go
+        assert_eq!(c.stats().pages, 0, "over-capacity pages must be evicted");
+        assert!(c
+            .get_page(&crate::urlutil::canonicalize("https://example.com/p0"))
+            .is_none());
+    }
+
     #[test]
     fn hash_key_no_delimiter_collision() {
         assert_ne!(hash_key(&["ab", "c"]), hash_key(&["a", "bc"]));

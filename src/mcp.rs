@@ -32,6 +32,8 @@ pub struct WebSearchParams {
     pub mode: Option<String>,
     #[schemars(description = "Output token budget (default 1500)")]
     pub token_budget: Option<usize>,
+    #[schemars(description = "Docs version e.g. 1.75: boosts matching-version results (optional)")]
+    pub doc_version: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -48,6 +50,8 @@ pub struct BatchSearchParams {
     pub mode: Option<String>,
     #[schemars(description = "Token budget per query; batch total capped ~12k")]
     pub token_budget: Option<usize>,
+    #[schemars(description = "Docs version e.g. 1.75 (optional)")]
+    pub doc_version: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -123,6 +127,7 @@ impl SearchSpoolServer {
                 p.language.as_deref(),
                 Mode::parse(p.mode.as_deref()),
                 p.token_budget,
+                p.doc_version.as_deref(),
             )
             .await
         {
@@ -154,18 +159,37 @@ impl SearchSpoolServer {
                 p.language.as_deref(),
                 Mode::parse(p.mode.as_deref()),
                 p.token_budget,
+                p.doc_version.as_deref(),
             )
             .await
         {
             Ok(results) => {
+                // Whole-output budget: headers and error strings count too.
+                // Sections are added in query order until the batch cap;
+                // the rest are omitted with an explicit count.
+                const BATCH_TOTAL_CAP: usize = 12_000;
                 let mut text = String::new();
-                for (q, r) in p.queries.iter().zip(results.iter()) {
-                    text.push_str(&format!("## {q}\n"));
-                    match r {
-                        Ok(o) => text.push_str(&o.text),
-                        Err(e) => text.push_str(&format!("(error: {e})")),
+                let mut omitted = 0usize;
+                for (idx, (q, r)) in p.queries.iter().zip(results.iter()).enumerate() {
+                    // Query headers are caller-controlled: cap display length.
+                    let q_disp: String = q.chars().take(200).collect();
+                    let section = match r {
+                        Ok(o) => format!("## {q_disp}\n{}\n\n", o.text),
+                        Err(e) => format!("## {q_disp}\n(error: {e})\n\n"),
+                    };
+                    if crate::extract::estimate_tokens(&text)
+                        + crate::extract::estimate_tokens(&section)
+                        > BATCH_TOTAL_CAP
+                    {
+                        omitted = p.queries.len() - idx;
+                        break;
                     }
-                    text.push_str("\n\n");
+                    text.push_str(&section);
+                }
+                if omitted > 0 {
+                    text.push_str(&format!(
+                        "[truncated: {omitted} queries omitted \u{2014} batch token budget]"
+                    ));
                 }
                 ok_result(text.trim().to_string())
             }

@@ -1,4 +1,3 @@
-use crate::model::SearchResult;
 use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
@@ -6,21 +5,25 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
-type SharedResult = Result<Arc<Vec<SearchResult>>, String>;
+pub type SharedResult<V> = Result<Arc<V>, String>;
 
-struct Cell {
-    state: Mutex<Option<SharedResult>>,
+/// Sentinel: leader was cancelled before completing. Followers seeing this
+/// MUST retry leadership instead of receiving a spurious failure.
+const LEADER_CANCELLED: &str = "singleflight leader cancelled";
+
+struct Cell<V> {
+    state: Mutex<Option<SharedResult<V>>>,
     notify: Notify,
 }
 
-impl Cell {
+impl<V> Cell<V> {
     fn new() -> Self {
         Self {
             state: Mutex::new(None),
             notify: Notify::new(),
         }
     }
-    fn set(&self, v: SharedResult) {
+    fn set(&self, v: SharedResult<V>) {
         let mut slot = self.state.lock().unwrap();
         if slot.is_none() {
             *slot = Some(v);
@@ -28,7 +31,7 @@ impl Cell {
         drop(slot);
         self.notify.notify_waiters();
     }
-    async fn wait(&self) -> SharedResult {
+    async fn wait(&self) -> SharedResult<V> {
         loop {
             let notified = pin!(self.notify.notified());
             let mut notified = notified;
@@ -42,21 +45,24 @@ impl Cell {
     }
 }
 
-/// Drop guard for a leader execution: if the leader future is dropped
-/// (client cancellation, task abort, panic-unwind) the cell is completed
-/// with an error and the map entry removed — followers are released with
-/// that error instead of hanging forever, and later calls can re-lead.
-type LeaderMap<K> = Arc<Mutex<HashMap<K, Arc<Cell>>>>;
+type LeaderMap<K, V> = Arc<Mutex<HashMap<K, Arc<Cell<V>>>>>;
 
-struct LeaderGuard<K: Eq + Hash> {
-    map: Option<LeaderMap<K>>,
+/// Drop guard for a leader execution: if the leader future is dropped
+/// (client cancellation, caller timeout, panic-unwind) the cell is
+/// completed with LEADER_CANCELLED and the map entry removed. Waiting
+/// followers observe the sentinel and one of them is promoted to leader
+/// (see `do_call` loop), so a cancelled leader never poisons the key
+/// while followers remain. The guard cannot evict a newer leader's cell
+/// (`Arc::ptr_eq` check).
+struct LeaderGuard<K: Eq + Hash, V> {
+    map: Option<LeaderMap<K, V>>,
     key: Option<K>,
-    cell: Arc<Cell>,
+    cell: Arc<Cell<V>>,
     finished: bool,
 }
 
-impl<K: Eq + Hash> LeaderGuard<K> {
-    fn finish(mut self, value: SharedResult) {
+impl<K: Eq + Hash, V> LeaderGuard<K, V> {
+    fn finish(mut self, value: SharedResult<V>) {
         self.cell.set(value);
         self.finished = true;
         self.remove_entry();
@@ -75,64 +81,77 @@ impl<K: Eq + Hash> LeaderGuard<K> {
     }
 }
 
-impl<K: Eq + Hash> Drop for LeaderGuard<K> {
+impl<K: Eq + Hash, V> Drop for LeaderGuard<K, V> {
     fn drop(&mut self) {
         if !self.finished {
-            self.cell.set(Err("singleflight leader cancelled".into()));
+            self.cell.set(Err(LEADER_CANCELLED.into()));
             self.remove_entry();
         }
     }
 }
 
 /// Coalesces concurrent identical work (singleflight): parallel agents
-/// asking the same query share exactly one execution. Followers wait on
-/// the leader's cell. Callers SHOULD also wrap `do_call` in a deadline
-/// (engine does) so a wedged leader cannot hold followers indefinitely;
-/// the drop guard covers leader cancellation regardless.
-pub struct SingleFlight<K> {
-    map: LeaderMap<K>,
+/// asking the same key share exactly one execution. Followers wait on the
+/// leader's cell; if the leader is cancelled while followers wait, one
+/// follower is promoted and re-executes. Callers should still wrap
+/// `do_call` in a deadline so a wedged leader cannot hold followers
+/// indefinitely (promotion bounds it to one extra execution per cancel).
+pub struct SingleFlight<K, V> {
+    map: LeaderMap<K, V>,
 }
 
-impl<K: Hash + Eq + Clone + Send + Sync + 'static> SingleFlight<K> {
+impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Send + Sync + 'static> SingleFlight<K, V> {
     pub fn new() -> Self {
         Self {
             map: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    pub async fn do_call<F, Fut>(&self, key: K, fut: F) -> SharedResult
+    pub async fn do_call<F, Fut>(&self, key: K, fut: F) -> SharedResult<V>
     where
         F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<Vec<SearchResult>, String>>,
+        Fut: Future<Output = Result<V, String>>,
     {
-        let (cell, leader) = {
-            let mut map = self.map.lock().unwrap();
-            if let Some(c) = map.get(&key) {
-                (c.clone(), false)
-            } else {
-                let c = Arc::new(Cell::new());
-                map.insert(key.clone(), c.clone());
-                (c, true)
-            }
-        };
-        if leader {
-            let guard = LeaderGuard {
-                map: Some(self.map.clone()),
-                key: Some(key),
-                cell: cell.clone(),
-                finished: false,
+        let mut fut = Some(fut);
+        loop {
+            let (cell, leader) = {
+                let mut map = self.map.lock().unwrap();
+                if let Some(c) = map.get(&key) {
+                    (c.clone(), false)
+                } else {
+                    let c = Arc::new(Cell::new());
+                    map.insert(key.clone(), c.clone());
+                    (c, true)
+                }
             };
-            let out = fut().await;
-            let stored = out.map(Arc::new);
-            guard.finish(stored.clone());
-            stored
-        } else {
-            cell.wait().await
+            if leader {
+                let f = fut.take().expect("leader must own the future factory");
+                let guard = LeaderGuard {
+                    map: Some(self.map.clone()),
+                    key: Some(key.clone()),
+                    cell: cell.clone(),
+                    finished: false,
+                };
+                let out = f().await;
+                let stored = out.map(Arc::new);
+                guard.finish(stored.clone());
+                return stored;
+            } else {
+                let res = cell.wait().await;
+                match &res {
+                    Err(e) if e == LEADER_CANCELLED => {
+                        // Leader died while we waited: loop and try to
+                        // become the new leader with our own future.
+                        continue;
+                    }
+                    _ => return res,
+                }
+            }
         }
     }
 }
 
-impl<K> Default for SingleFlight<K> {
+impl<K, V> Default for SingleFlight<K, V> {
     fn default() -> Self {
         Self {
             map: Arc::new(Mutex::new(HashMap::new())),
@@ -143,11 +162,12 @@ impl<K> Default for SingleFlight<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::SearchResult;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
     async fn coalesces_concurrent_calls() {
-        let sf: SingleFlight<String> = SingleFlight::new();
+        let sf: SingleFlight<String, Vec<SearchResult>> = SingleFlight::new();
         let counter = Arc::new(AtomicUsize::new(0));
         let make = |counter: Arc<AtomicUsize>| {
             move || {
@@ -179,8 +199,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_leader_releases_followers_and_allows_relead() {
-        let sf = Arc::new(SingleFlight::<String>::new());
-        // Leader whose future we abandon mid-flight (simulates client cancel):
+        let sf = Arc::new(SingleFlight::<String, Vec<SearchResult>>::new());
         let sf_leader = sf.clone();
         let leader = tokio::spawn(async move {
             sf_leader
@@ -209,5 +228,49 @@ mod tests {
         .expect("re-lead must not hang")
         .unwrap();
         assert_eq!(out.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn waiting_follower_is_promoted_when_leader_cancelled() {
+        // Leader resilience: a follower ALREADY WAITING when the leader is
+        // aborted must be promoted and succeed with its own future, not
+        // receive "leader cancelled".
+        let sf = Arc::new(SingleFlight::<String, Vec<SearchResult>>::new());
+        let sf_leader = sf.clone();
+        let leader = tokio::spawn(async move {
+            sf_leader
+                .do_call("k".to_string(), || async {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    Ok::<_, String>(vec![])
+                })
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let sf_follower = sf.clone();
+        let follower = tokio::spawn(async move {
+            sf_follower
+                .do_call("k".to_string(), || async {
+                    Ok::<_, String>(vec![SearchResult::new(
+                        "https://e.example/promoted",
+                        "t",
+                        "s",
+                        "test",
+                    )])
+                })
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        leader.abort();
+        let _ = leader.await;
+        let out = tokio::time::timeout(std::time::Duration::from_secs(3), follower)
+            .await
+            .expect("follower must complete")
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(
+            out[0].url.contains("promoted"),
+            "follower must lead with its own result"
+        );
     }
 }

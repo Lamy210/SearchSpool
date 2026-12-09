@@ -301,9 +301,10 @@ pub fn decode_body(bytes: &[u8], content_type: &str) -> String {
         return enc.decode(bytes).0.into_owned();
     }
     let label = content_type.split(';').find_map(|part| {
-        let p = part.trim().to_ascii_lowercase();
+        // Tolerate spaces around '=' and single/double quotes.
+        let p = part.trim().to_ascii_lowercase().replace(' ', "");
         p.strip_prefix("charset=")
-            .map(|v| v.trim().trim_matches('"').to_string())
+            .map(|v| v.trim().trim_matches(['"', '\'']).to_string())
     });
     if let Some(enc) = label
         .as_deref()

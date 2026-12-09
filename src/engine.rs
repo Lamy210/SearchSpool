@@ -54,23 +54,22 @@ impl TokenBucket {
             burst,
         }
     }
-    fn refill(&self, now: Instant) -> f64 {
-        let mut g = self.state.lock().unwrap();
-        let (tokens, last) = &mut *g;
-        let elapsed = now.saturating_duration_since(*last).as_secs_f64();
-        *tokens = (*tokens + elapsed * self.rate_per_sec).min(self.burst);
-        *last = now;
-        *tokens
-    }
     async fn acquire(&self, deadline: Instant) -> bool {
         loop {
+            // Refill + consume atomically under one lock hold: concurrent
+            // acquirers cannot all observe the same token (round-4 MEDIUM).
             let wait = {
-                let tokens = self.refill(Instant::now());
-                if tokens >= 1.0 {
-                    self.state.lock().unwrap().0 -= 1.0;
+                let mut g = self.state.lock().unwrap();
+                let now = Instant::now();
+                let (tokens, last) = &mut *g;
+                let elapsed = now.saturating_duration_since(*last).as_secs_f64();
+                *tokens = (*tokens + elapsed * self.rate_per_sec).min(self.burst);
+                *last = now;
+                if *tokens >= 1.0 {
+                    *tokens -= 1.0;
                     return true;
                 }
-                Duration::from_secs_f64((1.0 - tokens) / self.rate_per_sec)
+                Duration::from_secs_f64((1.0 - *tokens) / self.rate_per_sec)
             };
             if Instant::now() + wait > deadline {
                 return false;
@@ -415,6 +414,12 @@ impl Engine {
             }
         }
         // Gate acquisition (rate limit / per-backend concurrency).
+        // Remaining recomputed AFTER the bucket wait (round-4 MEDIUM).
+        let remaining = call_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            self.record_stat(&name, false, call_started.elapsed().as_secs_f64() * 1000.0);
+            return (name, Err(BackendError::Timeout), false);
+        }
         let gate_started = Instant::now();
         let permit = match self.backend_gates.get(&name) {
             Some(gate) => {
@@ -860,16 +865,36 @@ impl Engine {
                 }
             }
         };
-        match tokio::time::timeout(Duration::from_secs(self.cfg.batch_timeout_secs), collect).await
-        {
-            Ok(()) => {}
-            Err(_) => {
-                let done = tagged_slot.lock().unwrap().len();
-                return Err(format!(
-                    "batch timed out after {}s ({done} of {} completed)",
-                    self.cfg.batch_timeout_secs,
-                    queries.len()
-                ));
+        // Partial results on timeout (round-4 MEDIUM): completed queries
+        // are kept; missing ones become per-query timeout errors.
+        let timed_out =
+            tokio::time::timeout(Duration::from_secs(self.cfg.batch_timeout_secs), collect)
+                .await
+                .is_err();
+        if timed_out {
+            let done = tagged_slot.lock().unwrap().len();
+            tracing::warn!(
+                "batch timed out after {}s ({done} of {} completed); returning partials",
+                self.cfg.batch_timeout_secs,
+                queries.len()
+            );
+            let have: std::collections::HashSet<usize> = tagged_slot
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(i, _)| *i)
+                .collect();
+            let mut slot = tagged_slot.lock().unwrap();
+            for i in 0..queries.len().min(32) {
+                if !have.contains(&i) {
+                    slot.push((
+                        i,
+                        Err(format!(
+                            "batch timeout after {}s",
+                            self.cfg.batch_timeout_secs
+                        )),
+                    ));
+                }
             }
         }
         let mut tagged = std::mem::take(&mut *tagged_slot.lock().unwrap());
@@ -1154,7 +1179,7 @@ impl Engine {
             // Last resort (giant final URL): truncated Source display with
             // an explicit marker — never a silently broken citation.
             let skeleton = overhead("", "");
-            let url_budget = budget.saturating_sub(skeleton + 8);
+            let url_budget = budget.saturating_sub(skeleton + 16); // marker reserve (estimator prices it ~10)
             let source_disp = format!(
                 "{} [URL truncated: token budget]",
                 extract::truncate_to_tokens(&final_url, url_budget)

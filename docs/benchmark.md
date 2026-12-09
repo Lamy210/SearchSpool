@@ -37,7 +37,7 @@ synthetic_ndcg@10: single_backend=0.591 rrf_fused=0.691 ratio=1.169
 fts_search_ms=0.17-0.24 hits=1
 cache_stats: pages=1 searches=31 db_bytes=49152
 binary: 11 MB · idle RSS ~10 MB (ps, stdio, no backends) · --version 0.011 s
-tests: 37 unit + 11 integration (mock SearXNG/HTTP server) — all pass
+tests: 41 unit + 14 integration (mock SearXNG/HTTP server) — all pass
        cargo audit: clean (313+ deps scanned, 2026-12-10)
        clippy -D warnings clean (both feature sets); cargo fmt clean
 tools/list total definitions: 2,866 chars (measured via tools/list)
@@ -83,8 +83,9 @@ Notes & honesty labels:
   web ranking quality. The 40–60-query pooled golden set with ja/en
   strata, qrels and must-include snippets is roadmap P1
   (see `docs/research.md` §Evaluation).
-- Fast-search P95 ≤ 2 s is **unverified**: no live SearXNG/Brave timing
-  has been recorded yet. The deadline structure (2.5 s/backend, 4 s overall in fast mode)
+- Fast-search P95 ≤ 2 s: verified LOCALLY against a Docker SearXNG on the
+  same machine (cold 235–291 ms, see Live section above); WAN/Brave/Tavily
+  latency remains unverified. The deadline structure (2.5 s/backend, 4 s overall in fast mode)
   bounds worst case above the 2 s target for slow backends — an honest
   tension to resolve in P1 measurement (either the deadlines or the
   target moves, with data).

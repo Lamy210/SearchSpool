@@ -29,7 +29,7 @@ cache/budget layer:
   posture (allow-private, respect-robots). Mismatched or legacy
   (unstamped) rows are never served — evicted and refetched under
   current policy; local-FTS fusion applies the same filter.
-- **Hard whole-output budgets:** fetch assembles title (token-capped) →
+- **Hard whole-output budgets** (relative to the conservative estimator; real tokenizer counts vary): fetch assembles title (token-capped) →
   wrapper-accounted body → final verification passes that shrink title,
   then (last resort, explicitly marked) the Source display — the body
   floor is gone. Batch assembly reserves tokens for the omission note.

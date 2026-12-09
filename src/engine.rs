@@ -628,8 +628,16 @@ impl Engine {
                         }
                     }
                     Category::Packages => {
-                        if let Some(b) = &self.crates_backend {
-                            parallel_all.push(b.clone());
+                        for b in [
+                            &self.crates_backend,
+                            &self.npm_backend,
+                            &self.hex_backend,
+                            &self.pypi_backend,
+                            &self.osv_backend,
+                        ] {
+                            if let Some(b) = b {
+                                parallel_all.push(b.clone());
+                            }
                         }
                     }
                     _ => {}

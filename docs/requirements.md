@@ -50,7 +50,7 @@ Unverified items are never reported as passed.
 | Shared daemon / OpenCode / distribution | 🟡 | Streamable HTTP daemon ✅ (loopback+guards); Unix-socket daemon ❌; OpenCode config+CLI snippets ✅ (README); release workflow ✅ file added, ⚠ unexecuted until first `v*` tag | HTTP smoke (evil Host 403); workflow YAML parsed | CI builds pass (stdio+http, both OS) |
 | SIMD/PGO/LTO profiling decision | ✅ decided | fat-LTO + target-cpu=native measured 3 runs vs thin-LTO default: binary −7%, bench medians indistinguishable → NOT adopted (portability). SIMD via blake3/zstd/rustls internals. PGO not attempted (no hot loops identified in profiles) | bench A/B recorded in `docs/performance.md` | A: 11.2MB; B: 10.4MB; p95s overlap |
 
-| Release hardening | 🟡 | MSRV CI job, bench smoke in release builds, SBOM (cargo-cyclonedx pinned) + SHA256SUMS + actions/attest provenance, prerelease detection, Dependabot majors adopted (checkout7/download8/upload7), Cargo.lock patches applied | CI green on this branch; SBOM generated locally (305 comps, spec 1.5) | First-tag workflow execution unverified (docs/release.md) |
+| Release hardening | 🟡 | MSRV CI job, bench smoke in release builds, SBOM (cargo-cyclonedx pinned) + SHA256SUMS + actions/attest provenance, prerelease detection, Dependabot majors adopted (checkout7/download8/upload7), Cargo.lock patches applied | CI green on this branch; SBOM generated locally (313 comps with --all-features, spec 1.5) | First-tag workflow execution unverified (docs/release.md) |
 
 ## Search Quality / Performance / Release (stacked PRs B–D)
 

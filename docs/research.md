@@ -178,3 +178,24 @@ otherwise returns Empty without a network call; crates.io `per_page`
 max 100 (we request ≤50) with a 1 req/sec data-access policy (token
 bucket 1/s); GitHub repo search unauthenticated 10/min search bucket +
 60/hr primary, User-Agent required.
+
+
+## Release tooling (verified 2026-12-10/11, PR-D basis)
+
+SBOM options compared: cargo-cyclonedx 0.5.10 (OWASP CycloneDX org,
+Apache-2.0, native CycloneDX JSON honoring features/targets, omits
+dev-deps — locally verified 313 components at spec 1.5 with
+`--all-features` vs 305 without; we ship the all-features variant so
+the http binaries' axum stack is inventoried); Syft via
+anchore/sbom-action (fast prebuilt binary but third-party JS action
+with job token + weaker Rust fidelity — deferred); cargo-about is a
+licence tool, not an SBOM generator; hand-rolled Cargo.lock scripts
+rejected for this release (cargo-cyclonedx verified working).
+Provenance: `actions/attest` v4 (first-party successor to
+attest-build-provenance), SHA-pinned, `subject-checksums` over the
+SHA256SUMS file; cosign blob signing deferred (duplicates attest's
+Sigstore flow). Publishing via `gh` CLI in a single publisher job
+(softprops/action-gh-release healthy but a third-party JS action
+holding contents:write — deferred). MSRV: dedicated toolchain job
+rather than cargo-msrv in CI (verified locally at 1.89 — rusqlite
+0.43/uuid 1.29 declare 1.89).

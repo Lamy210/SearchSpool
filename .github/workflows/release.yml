@@ -43,10 +43,19 @@ jobs:
           key: ${{ matrix.target }}
       - name: Determine tag and version
         id: meta
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          tag="${{ inputs.tag || github.ref_name }}"
+          tag="${TAG_INPUT:-$REF_NAME}"
+          version="${tag#v}"
+          declared="$(cargo metadata --format-version=1 --no-deps | python3 -c "import sys,json; d=json.load(sys.stdin); print([p['version'] for p in d['packages'] if p['name']=='searchspool'][0])")"
+          if [ "$version" != "$declared" ]; then
+            echo "tag version $version != Cargo.toml version $declared" >&2
+            exit 1
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build and stage (stdio)
         run: |
           cargo build --release --locked --target "${{ matrix.target }}"
@@ -66,7 +75,9 @@ jobs:
       - name: Smoke test (--version)
         run: ./target/${{ matrix.target }}/release/searchspool --version
       - name: Smoke bench (executes on this arch)
-        run: ./target/${{ matrix.target }}/release/searchspool bench | grep -q "bench done"
+        run: |
+          set -o pipefail
+          ./target/${{ matrix.target }}/release/searchspool bench | grep -q "bench done"
       - name: Upload assets
         uses: actions/upload-artifact@v7
         with:
@@ -86,16 +97,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - name: Download all build artifacts
         uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
           path: dist
+      - uses: dtolnay/rust-toolchain@stable
       - name: Generate SBOM (cargo-cyclonedx, pinned)
         run: |
           cargo install cargo-cyclonedx --locked --version 0.5.10
-          cargo cyclonedx --format json --target all --spec-version 1.5
+          cargo cyclonedx --format json --target all --all-features --spec-version 1.5
           mv searchspool.cdx.json dist/sbom.cdx.json
           python3 -m json.tool dist/sbom.cdx.json > /dev/null
           echo "SBOM components: $(python3 -c "import json; print(len(json.load(open('dist/sbom.cdx.json'))['components']))")"

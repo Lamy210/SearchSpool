@@ -52,6 +52,8 @@ jobs:
           test "$v" = "1.89"
       - name: Check at MSRV (locked)
         run: cargo check --locked --workspace --all-targets
+      - name: Check at MSRV with http feature (locked)
+        run: cargo check --locked --workspace --all-targets --features http
 
   build:
     name: Release builds
@@ -78,4 +80,6 @@ jobs:
       - name: Smoke --version
         run: ./target/${{ matrix.target }}/release/searchspool --version
       - name: Smoke bench (executes on this arch)
-        run: ./target/${{ matrix.target }}/release/searchspool bench | grep -q "bench done"
+        run: |
+          set -o pipefail
+          ./target/${{ matrix.target }}/release/searchspool bench | grep -q "bench done"

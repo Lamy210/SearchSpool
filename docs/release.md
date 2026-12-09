@@ -24,7 +24,7 @@
    gh attestation verify <downloaded-file> -R Lamy210/SearchSpool
    ```
 
-Manual re-run: Actions → Release → Run workflow with an existing tag.
+Manual re-run: Actions → Release → Run workflow **from the tag ref** with an existing tag (dispatching from a branch tip makes the attestation predicate point at that branch, not the tag — build/SBOM still use the tag checkout).
 Reruns overwrite assets (`--clobber`) and re-attest.
 
 ## Dependency policy
@@ -54,4 +54,4 @@ Reruns overwrite assets (`--clobber`) and re-attest.
 Workflow execution on a real tag is **unverified** until the first
 `v*` tag is pushed (SBOM generation verified locally:
 `cargo cyclonedx --format json --target all --spec-version 1.5`
-produces 305 components for this workspace, dev-deps excluded).
+produces 313 components for this workspace with `--all-features` (http stack included), dev-deps excluded; verified locally 2026-12-11).

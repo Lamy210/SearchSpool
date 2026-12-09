@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Daily advisory sweep (cargo audit is reactive; run it even without code changes).
+    - cron: "0 6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: fmt / clippy / test / audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy (deny warnings)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Clippy http feature (deny warnings)
+        run: cargo clippy --all-targets --features http -- -D warnings
+      - name: Test
+        run: cargo test
+      - name: Test (http feature)
+        run: cargo test --features http
+      - name: Offline bench smoke
+        run: cargo run --release -- bench
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+      - name: Audit (locked)
+        run: cargo audit --deny warnings
+
+  build:
+    name: Release builds
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          # macos-14 runners no longer exist (job cancelled, runner_id 0);
+          # macos-latest is ARM64 (aarch64-apple-darwin).
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build (stdio)
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build (http)
+        run: cargo build --release --locked --features http --target ${{ matrix.target }}
+      - name: Smoke --version
+        run: ./target/${{ matrix.target }}/release/searchspool --version

@@ -1,0 +1,455 @@
+//! Offline benchmark harness (`searchspool bench`).
+//! Deterministic, no network: measures cache-hit latency, extraction/token
+//! reduction on fixture pages, parallel batch coalescing, and ranking
+//! quality (nDCG@10) on a synthetic golden set with graded relevance.
+//! Numbers here are for relative before/after comparisons under identical
+//! conditions — never quote synthetic-corpus nDCG as web nDCG.
+
+use crate::engine::Engine;
+use crate::extract;
+use crate::model::{Category, Mode, SearchResult};
+use crate::rank;
+use std::collections::HashMap;
+use std::time::Instant;
+
+fn fixture_html(title: &str, topic: &str, filler_paras: usize) -> String {
+    let mut side = String::new();
+    for i in 0..filler_paras {
+        side.push_str(&format!(
+            "<p>Filler paragraph {i} about unrelated history, marketing copy and navigation boilerplate that an extractor should discard entirely here.</p>"
+        ));
+    }
+    format!(
+        "<html><head><title>{title}</title></head><body><nav>menu home pricing login</nav><div class=\"sidebar\">{side}</div><article><h1>{title}</h1><p>{topic} introduction with detailed explanation, examples and version notes for practitioners.</p><pre>fn main() {{ /* {topic} example */ }}</pre></article><footer>copyright footer junk</footer></body></html>"
+    )
+}
+
+fn percentile(mut v: Vec<f64>, p: f64) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let idx = ((p / 100.0) * (v.len() - 1) as f64).round() as usize;
+    v[idx.min(v.len() - 1)]
+}
+
+fn ndcg_at_10(ranked: &[String], rel: &HashMap<String, i64>) -> f64 {
+    // DCG with log2(i+2) discount (i zero-based).
+    let dcg: f64 = ranked
+        .iter()
+        .take(10)
+        .enumerate()
+        .map(|(i, u)| {
+            let r = rel.get(u).copied().unwrap_or(0) as f64;
+            (2f64.powi(r as i32) - 1.0) / ((i as f64 + 2.0).log2())
+        })
+        .sum();
+    let mut ideal: Vec<i64> = rel.values().copied().collect();
+    ideal.sort_by(|a, b| b.cmp(a));
+    let idcg: f64 = ideal
+        .iter()
+        .take(10)
+        .enumerate()
+        .map(|(i, r)| (2f64.powi(*r as i32) - 1.0) / ((i as f64 + 2.0).log2()))
+        .sum();
+    if idcg == 0.0 {
+        0.0
+    } else {
+        dcg / idcg
+    }
+}
+
+/// Synthetic golden set: 4 cases (en docs / ja docs / github / versioned
+/// docs), graded docs split across two simulated backends with different
+/// rankings. Synthetic only — NOT web quality evidence (see benchmark.md).
+fn synthetic_ndcg() -> (f64, f64, f64) {
+    type Case = (
+        &'static str,
+        Category,
+        Option<&'static str>,
+        Vec<(String, i64)>,
+        Vec<String>,
+        Vec<String>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "tokio async runtime",
+            Category::Docs,
+            None,
+            vec![
+                ("https://docs.rs/tokio".into(), 3),
+                ("https://tokio.rs/docs".into(), 3),
+                ("https://blog.example/tokio-intro".into(), 2),
+                ("https://example.com/async-basics".into(), 2),
+                ("https://news.example/rust-roundup".into(), 1),
+                ("https://spam.example/tokio-crack".into(), 0),
+                ("https://example.com/cooking".into(), 0),
+            ],
+            vec![
+                "https://spam.example/tokio-crack".into(),
+                "https://docs.rs/tokio".into(),
+                "https://blog.example/tokio-intro".into(),
+                "https://example.com/cooking".into(),
+                "https://tokio.rs/docs".into(),
+            ],
+            vec![
+                "https://tokio.rs/docs".into(),
+                "https://example.com/async-basics".into(),
+                "https://docs.rs/tokio".into(),
+                "https://news.example/rust-roundup".into(),
+            ],
+        ),
+        (
+            "Rust 非同期処理 Tokio",
+            Category::Docs,
+            None,
+            vec![
+                ("https://docs.rs/ja/tokio".into(), 3),
+                ("https://example.jp/rust-async".into(), 3),
+                ("https://blog.example/ja-tokio".into(), 2),
+                ("https://example.com/async-basics".into(), 1),
+                ("https://spam.example/ja".into(), 0),
+            ],
+            vec![
+                "https://spam.example/ja".into(),
+                "https://example.jp/rust-async".into(),
+                "https://example.com/async-basics".into(),
+            ],
+            vec![
+                "https://docs.rs/ja/tokio".into(),
+                "https://blog.example/ja-tokio".into(),
+                "https://example.jp/rust-async".into(),
+            ],
+        ),
+        (
+            "tokio runtime github",
+            Category::Github,
+            None,
+            vec![
+                ("https://github.com/tokio-rs/tokio".into(), 3),
+                ("https://github.com/tokio-rs/tokio/issues".into(), 2),
+                ("https://example.com/tokio-mirror".into(), 1),
+                ("https://spam.example/gh".into(), 0),
+            ],
+            vec![
+                "https://spam.example/gh".into(),
+                "https://example.com/tokio-mirror".into(),
+                "https://github.com/tokio-rs/tokio".into(),
+            ],
+            vec![
+                "https://github.com/tokio-rs/tokio".into(),
+                "https://github.com/tokio-rs/tokio/issues".into(),
+            ],
+        ),
+        (
+            "tokio 1.75 migration",
+            Category::Docs,
+            Some("1.75"),
+            vec![
+                ("https://docs.rs/tokio/1.75/migrate".into(), 3),
+                ("https://tokio.rs/migrate-1.75".into(), 3),
+                ("https://example.com/tokio-1.30-notes".into(), 1),
+                ("https://spam.example/v175".into(), 0),
+            ],
+            vec![
+                "https://spam.example/v175".into(),
+                "https://example.com/tokio-1.30-notes".into(),
+                "https://docs.rs/tokio/1.75/migrate".into(),
+            ],
+            vec![
+                "https://tokio.rs/migrate-1.75".into(),
+                "https://docs.rs/tokio/1.75/migrate".into(),
+            ],
+        ),
+    ];
+    let mut sum_base = 0.0;
+    let mut sum_fused = 0.0;
+    for (query, category, doc_version, docs, list_a_urls, list_b_urls) in &cases {
+        let rel: HashMap<String, i64> = docs.iter().cloned().collect();
+        let mk = |urls: &[String], src: &str| -> Vec<SearchResult> {
+            urls.iter()
+                .map(|u| SearchResult::new(u.clone(), u.clone(), format!("about {u} {query}"), src))
+                .collect()
+        };
+        let a = mk(list_a_urls, "A");
+        let b = mk(list_b_urls, "B");
+        let base = ndcg_at_10(&a.iter().map(|r| r.url.clone()).collect::<Vec<_>>(), &rel);
+        let fused = rank::rank_results_for_query_version(&[a, b], *category, query, *doc_version);
+        let fused_urls: Vec<String> = fused.iter().map(|r| r.url.clone()).collect();
+        sum_base += base;
+        sum_fused += ndcg_at_10(&fused_urls, &rel);
+    }
+    let n = cases.len() as f64;
+    (
+        sum_base / n,
+        sum_fused / n,
+        if sum_base > 0.0 {
+            sum_fused / sum_base
+        } else {
+            0.0
+        },
+    )
+}
+
+pub async fn run_bench(
+    engine: std::sync::Arc<Engine>,
+    live_search: Option<&str>,
+    soak_secs: Option<u64>,
+) -> anyhow::Result<()> {
+    println!("SearchSpool offline bench (deterministic, no network)");
+    println!("backends: {:?}", engine.backend_names());
+
+    // 1) Extraction + token reduction on fixtures
+    let html = fixture_html("Tokio async runtime", "tokio async networking runtime", 40);
+    let ex = extract::extract_html(&html, "https://example.com/tokio");
+    let raw_tok = extract::estimate_tokens(&html);
+    let full_tok = extract::estimate_tokens(&ex.text);
+    let hits_tok = extract::estimate_tokens(&extract::relevance_extract(
+        &ex.text,
+        "tokio async runtime example",
+        300,
+    ));
+    println!("extraction: raw_html_tokens={raw_tok} extracted_tokens={full_tok} query_highlights_tokens={hits_tok}");
+    println!(
+        "  reduction_vs_raw={:.1}% (extracted) {:.1}% (highlights)",
+        100.0 * (1.0 - full_tok as f64 / raw_tok as f64),
+        100.0 * (1.0 - hits_tok as f64 / raw_tok as f64)
+    );
+    assert!(
+        ex.text.contains("fn main"),
+        "code block must survive extraction"
+    );
+
+    // 2) Cache-hit latency: seed page cache, then measure get_page x200
+    let canon = crate::urlutil::canonicalize("https://example.com/tokio");
+    engine.cache().put_page(
+        "https://example.com/tokio",
+        &canon,
+        "Tokio",
+        &ex.text,
+        html.as_bytes(),
+        3600,
+    );
+    let mut lat = Vec::new();
+    for _ in 0..200 {
+        let t = Instant::now();
+        let hit = engine.cache().get_page(&canon);
+        lat.push(t.elapsed().as_secs_f64() * 1000.0);
+        assert!(hit.is_some());
+    }
+    println!(
+        "cache_page_get_ms: p50={:.3} p95={:.3} (n=200)",
+        percentile(lat.clone(), 50.0),
+        percentile(lat.clone(), 95.0)
+    );
+
+    // 3) Search cache-hit latency via engine with seeded search entry:
+    let key = engine.cache_key("tokio async", "", Category::General, 8, Mode::Fast, None);
+    let seeded = vec![SearchResult::new(
+        "https://example.com/tokio",
+        "Tokio",
+        "async runtime",
+        "bench",
+    )];
+    engine.cache().put_search(&key, &seeded, 3600);
+    let mut lat2 = Vec::new();
+    for _ in 0..200 {
+        let t = Instant::now();
+        let out = engine
+            .web_search(
+                "tokio async",
+                Some(8),
+                Category::General,
+                None,
+                Mode::Fast,
+                Some(1500),
+                None,
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        assert!(out.cache_hit);
+        lat2.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    println!(
+        "cache_search_ms: p50={:.3} p95={:.3} (n=200)",
+        percentile(lat2.clone(), 50.0),
+        percentile(lat2.clone(), 95.0)
+    );
+
+    // 4) Batch coalescing timing (all cache hits, 30 parallel query slots):
+    let queries: Vec<String> = (0..30).map(|_| "tokio async".to_string()).collect();
+    let t = Instant::now();
+    let results = engine
+        .batch_search(
+            &queries,
+            Some(8),
+            Category::General,
+            None,
+            Mode::Fast,
+            Some(1500),
+            None,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    println!(
+        "batch30_cache_ms={:.1} ok={}/{}",
+        t.elapsed().as_secs_f64() * 1000.0,
+        results.iter().filter(|r| r.is_ok()).count(),
+        30
+    );
+
+    // 2b) Fetch-path L1 (get_page_any hits memory after put_page)
+    let mut latf = Vec::new();
+    for _ in 0..200 {
+        let t = Instant::now();
+        assert!(engine.cache().get_page_any(&canon).is_some());
+        latf.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    println!(
+        "fetch_l1_ms: p50={:.3} p95={:.3} (n=200, get_page_any L1)",
+        percentile(latf.clone(), 50.0),
+        percentile(latf.clone(), 95.0)
+    );
+
+    // 4b) Cold L2 path: invalidate L1 before every read (SQLite + zstd each time)
+    let mut cold_lat = Vec::new();
+    for _ in 0..50 {
+        engine.cache().invalidate_page_l1(&canon);
+        let t = Instant::now();
+        assert!(engine.cache().get_page(&canon).is_some());
+        cold_lat.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    println!(
+        "cache_page_cold_l2_ms: p50={:.3} p95={:.3} (n=50, L1 invalidated each read)",
+        percentile(cold_lat.clone(), 50.0),
+        percentile(cold_lat.clone(), 95.0)
+    );
+
+    // 4c) 30 DISTINCT cached queries (30-agent distinct-work shape, all hits)
+    let distinct: Vec<String> = (0..30)
+        .map(|i| format!("tokio async bench query {i}"))
+        .collect();
+    for q in &distinct {
+        let k = engine.cache_key(q, "", Category::General, 8, Mode::Fast, None);
+        engine.cache().put_search(&k, &seeded, 3600);
+    }
+    let t = Instant::now();
+    let results = engine
+        .batch_search(
+            &distinct,
+            Some(8),
+            Category::General,
+            None,
+            Mode::Fast,
+            Some(1500),
+            None,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    println!(
+        "batch30_distinct_cache_ms={:.1} ok={}/{}",
+        t.elapsed().as_secs_f64() * 1000.0,
+        results.iter().filter(|r| r.is_ok()).count(),
+        30
+    );
+
+    // 4d) Japanese extraction fixture (ja stratum smoke: main text retained,
+    // query-relevant ja sentences selected under budget)
+    let ja_html = "<html><head><title>Rust非同期入門</title></head><body><nav>メニュー</nav><article><h1>Rustの非同期処理</h1><p>TokioはRustの非同期ランタイムであり、ネットワーク処理を高速に実行できます。非同期処理により、多くのタスクを並行して実行できます。</p><p>料理のレシピは別ページをご覧ください。パスタを茹でる時間は十分に確保してください。</p><pre>#[tokio::main]\nasync fn main() {}</pre></article></body></html>";
+    let ja_ex = extract::extract_html(ja_html, "https://example.com/ja");
+    let ja_hits = extract::relevance_extract(&ja_ex.text, "Rust 非同期処理 Tokio", 120);
+    println!(
+        "ja_extraction: raw_tokens={} extracted_tokens={} ja_hits_tokens={} retained={}",
+        extract::estimate_tokens(ja_html),
+        extract::estimate_tokens(&ja_ex.text),
+        extract::estimate_tokens(&ja_hits),
+        ja_hits.contains("非同期")
+    );
+    assert!(
+        ja_hits.contains("非同期"),
+        "ja relevant sentences must be retained: {ja_hits}"
+    );
+
+    // 5) Ranking quality on synthetic golden set
+    let (base, fused, ratio) = synthetic_ndcg();
+    println!("synthetic_ndcg@10: single_backend={base:.3} rrf_fused={fused:.3} ratio={ratio:.3} (synthetic corpus — not web quality)");
+
+    // 6) FTS over cached pages
+    let t = Instant::now();
+    let hits = engine.cache().search_pages("tokio async networking", 10);
+    println!(
+        "fts_search_ms={:.3} hits={}",
+        t.elapsed().as_secs_f64() * 1000.0,
+        hits.len()
+    );
+
+    // 6b) Optional soak loop (bounded duration; 24h soak is a separate run)
+    if let Some(secs) = soak_secs {
+        let deadline = Instant::now() + std::time::Duration::from_secs(secs);
+        let mut ops = 0u64;
+        let mut errors = 0u64;
+        let mut i = 0u64;
+        while Instant::now() < deadline {
+            let url = format!("https://example.com/soak/{}", i % 500);
+            let c = crate::urlutil::fetch_key(&url);
+            engine
+                .cache()
+                .put_page(&url, &c, "Soak", "tokio async soak text", b"raw", 3600);
+            if engine.cache().get_page_any(&c).is_none() {
+                errors += 1;
+            }
+            let _ = engine.cache().search_pages("tokio async", 3);
+            ops += 1;
+            i += 1;
+        }
+        let s = engine.stats();
+        println!(
+            "soak: secs={} ops={} errors={} pages={} searches={} live_bytes={}",
+            secs, ops, errors, s.pages, s.searches, s.live_bytes
+        );
+        assert_eq!(errors, 0, "soak errors must be zero");
+    }
+
+    // 7) Optional LIVE search timing (real backend; failures counted & printed)
+    if let Some(q) = live_search {
+        let t = Instant::now();
+        match engine.web_search(q, Some(8), Category::General, None, Mode::Deep, None, None).await {
+            Ok(out) => println!(
+                "live_search: query={q:?} elapsed_ms={:.1} cache_hit={} results={} tokens~{} trace={:?}",
+                t.elapsed().as_secs_f64() * 1000.0,
+                out.cache_hit,
+                out.results.len(),
+                out.tokens_est,
+                out.backend_trace
+            ),
+            Err(e) => println!(
+                "live_search: query={q:?} elapsed_ms={:.1} FAILED (counted): {e}",
+                t.elapsed().as_secs_f64() * 1000.0
+            ),
+        }
+    }
+
+    let s = engine.stats();
+    println!(
+        "cache_stats: pages={} searches={} db_bytes={}",
+        s.pages, s.searches, s.db_bytes
+    );
+    println!("bench done");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ndcg_perfect_and_zero() {
+        let rel: HashMap<String, i64> = HashMap::from([("a".to_string(), 3), ("b".to_string(), 0)]);
+        assert!((ndcg_at_10(&["a".into(), "b".into()], &rel) - 1.0).abs() < 1e-9);
+        assert!((ndcg_at_10(&["b".into(), "a".into()], &rel) - 0.6309297535714575).abs() < 1e-9);
+    }
+    #[test]
+    fn synthetic_fusion_beats_single() {
+        let (base, fused, _ratio) = synthetic_ndcg();
+        assert!(fused >= base, "fused {fused} >= base {base}");
+    }
+}

@@ -98,12 +98,28 @@ impl<K: Eq + Hash, V> Drop for LeaderGuard<K, V> {
 /// indefinitely (promotion bounds it to one extra execution per cancel).
 pub struct SingleFlight<K, V> {
     map: LeaderMap<K, V>,
+    leaders: std::sync::atomic::AtomicU64,
+    followers: std::sync::atomic::AtomicU64,
+    promotions: std::sync::atomic::AtomicU64,
 }
 
 impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Send + Sync + 'static> SingleFlight<K, V> {
     pub fn new() -> Self {
         Self {
             map: Arc::new(Mutex::new(HashMap::new())),
+            leaders: std::sync::atomic::AtomicU64::new(0),
+            followers: std::sync::atomic::AtomicU64::new(0),
+            promotions: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// (leaders started, follower waits, follower promotions)
+    pub fn stats(&self) -> crate::metrics::FlightMetrics {
+        use std::sync::atomic::Ordering::Relaxed;
+        crate::metrics::FlightMetrics {
+            leaders: self.leaders.load(Relaxed),
+            followers: self.followers.load(Relaxed),
+            promotions: self.promotions.load(Relaxed),
         }
     }
 
@@ -125,6 +141,8 @@ impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Send + Sync + 'static> Sin
                 }
             };
             if leader {
+                self.leaders
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let f = fut.take().expect("leader must own the future factory");
                 let guard = LeaderGuard {
                     map: Some(self.map.clone()),
@@ -137,11 +155,15 @@ impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Send + Sync + 'static> Sin
                 guard.finish(stored.clone());
                 return stored;
             } else {
+                self.followers
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let res = cell.wait().await;
                 match &res {
                     Err(e) if e == LEADER_CANCELLED => {
                         // Leader died while we waited: loop and try to
                         // become the new leader with our own future.
+                        self.promotions
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         continue;
                     }
                     _ => return res,
@@ -155,6 +177,9 @@ impl<K, V> Default for SingleFlight<K, V> {
     fn default() -> Self {
         Self {
             map: Arc::new(Mutex::new(HashMap::new())),
+            leaders: std::sync::atomic::AtomicU64::new(0),
+            followers: std::sync::atomic::AtomicU64::new(0),
+            promotions: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }

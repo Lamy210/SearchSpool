@@ -53,10 +53,75 @@ enum Cmd {
         #[arg(long = "soak-secs")]
         soak_secs: Option<u64>,
     },
+    /// Environment/doctor checks (backends, cache, daemon, reachability)
+    Doctor,
+    /// Print/write MCP client config snippets (OpenCode/Claude)
+    Setup {
+        #[arg(long = "searxng-url")]
+        searxng_url: Option<String>,
+        #[arg(long = "write-opencode")]
+        write_opencode: Option<std::path::PathBuf>,
+        #[arg(long = "write-claude")]
+        write_claude: Option<std::path::PathBuf>,
+    },
+    /// Manage the shared HTTP daemon (start/stop/status/restart)
+    Daemon {
+        #[command(subcommand)]
+        cmd: DaemonCmd,
+    },
+    /// Install/uninstall an OS service definition (launchd/systemd user)
+    Service {
+        #[command(subcommand)]
+        cmd: ServiceCmd,
+    },
+    /// JSON metrics snapshot (no secrets, no queries recorded)
+    Stats,
     /// Cache statistics
     CacheStats,
     /// Delete expired cache + search entries
     Prune,
+}
+
+#[derive(Subcommand)]
+enum DaemonCmd {
+    /// Start daemon detached (serve-http)
+    Start {
+        #[arg(long, default_value = "127.0.0.1:8765")]
+        addr: String,
+    },
+    /// Stop the running daemon (SIGTERM, then SIGKILL after 5s)
+    Stop,
+    /// Show daemon status
+    Status,
+    /// Restart the daemon
+    Restart {
+        #[arg(long, default_value = "127.0.0.1:8765")]
+        addr: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Generate and install the service definition for the current user
+    Install {
+        /// launchd | systemd
+        #[arg(long, default_value = "launchd")]
+        target: String,
+        #[arg(long, default_value = "127.0.0.1:8765")]
+        addr: String,
+        #[arg(long = "home-dir", hide = true)]
+        home_dir: Option<std::path::PathBuf>,
+        /// Also load/enable the service now (launchctl bootstrap / systemctl --user enable --now)
+        #[arg(long)]
+        load: bool,
+    },
+    /// Remove the installed service definition
+    Uninstall {
+        #[arg(long, default_value = "launchd")]
+        target: String,
+        #[arg(long = "home-dir", hide = true)]
+        home_dir: Option<std::path::PathBuf>,
+    },
 }
 
 fn init_logging() {
@@ -144,6 +209,172 @@ async fn main() -> anyhow::Result<()> {
             let engine = Engine::build_in_memory(cfg)?;
             searchspool::bench::run_bench(engine, live_search.as_deref(), soak_secs).await?;
         }
+        Cmd::Doctor => {
+            let mut checks = searchspool::daemon::doctor_checks(&cfg);
+            if !cfg.searxng_urls.is_empty() {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(3))
+                    .no_proxy()
+                    .build()
+                    .unwrap_or_default();
+                for url in &cfg.searxng_urls {
+                    let host = url::Url::parse(url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(|h| h.to_string()))
+                        .unwrap_or_else(|| "configured".into());
+                    let (ok, detail) = searchspool::daemon::searxng_reachable(&client, url).await;
+                    checks.push(searchspool::daemon::DoctorCheck {
+                        name: format!("searxng_reachable:{host}"),
+                        status: if ok { "pass".into() } else { "fail".into() },
+                        detail,
+                    });
+                }
+            }
+            let mut failed = 0;
+            for c in &checks {
+                if c.status == "fail" {
+                    failed += 1;
+                }
+                println!("[{}] {}: {}", c.status, c.name, c.detail);
+            }
+            if failed > 0 {
+                std::process::exit(1);
+            }
+        }
+        Cmd::Setup {
+            searxng_url,
+            write_opencode,
+            write_claude,
+        } => {
+            let mut oc = searchspool::daemon::opencode_snippet();
+            let mut cl = searchspool::daemon::claude_snippet();
+            if let Some(u) = &searxng_url {
+                cl = cl.replace("http://127.0.0.1:8888", u);
+                oc = oc.replace("{env:SEARCHSPOOL_SEARXNG_URL}", u);
+                eprintln!("note: export SEARCHSPOOL_SEARXNG_URL={u} in the server environment too");
+            }
+            let write_snippet = |path: &std::path::Path, content: &str| -> anyhow::Result<()> {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(path, content)?;
+                println!("wrote {}", path.display());
+                Ok(())
+            };
+            match &write_opencode {
+                Some(path) => write_snippet(path, &oc)?,
+                None => println!("--- OpenCode (opencode.jsonc) ---\n{oc}"),
+            }
+            match &write_claude {
+                Some(path) => write_snippet(path, &cl)?,
+                None => println!("--- Claude Code / Cursor (mcpServers) ---\n{cl}"),
+            }
+            println!("Or register directly: opencode mcp add searchspool --env SEARCHSPOOL_SEARXNG_URL=http://127.0.0.1:8888 -- searchspool");
+        }
+        Cmd::Daemon { cmd } => {
+            use searchspool::daemon::{daemon_start, daemon_status, daemon_stop, DaemonStatus};
+            match cmd {
+                DaemonCmd::Start { addr } => {
+                    let pid =
+                        daemon_start(&addr, &cfg.cache_dir).map_err(|e| anyhow::anyhow!(e))?;
+                    println!(
+                        "searchspool daemon started pid={pid} addr={addr} log={}",
+                        searchspool::daemon::log_path(&cfg.cache_dir).display()
+                    );
+                }
+                DaemonCmd::Stop => {
+                    daemon_stop(&cfg.cache_dir).map_err(|e| anyhow::anyhow!(e))?;
+                    println!("searchspool daemon stopped");
+                }
+                DaemonCmd::Status => match daemon_status(&cfg.cache_dir) {
+                    DaemonStatus::Running(pid) => println!("running pid={pid}"),
+                    DaemonStatus::Stale(pid) => println!("stale (pid {pid} not alive)"),
+                    DaemonStatus::Stopped => println!("not running"),
+                },
+                DaemonCmd::Restart { addr } => {
+                    let _ = daemon_stop(&cfg.cache_dir);
+                    let pid =
+                        daemon_start(&addr, &cfg.cache_dir).map_err(|e| anyhow::anyhow!(e))?;
+                    println!("searchspool daemon restarted pid={pid} addr={addr}");
+                }
+            }
+        }
+        Cmd::Service { cmd } => {
+            let home = std::env::var("HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            match cmd {
+                ServiceCmd::Install {
+                    target,
+                    addr,
+                    home_dir,
+                    load,
+                } => {
+                    let home = home_dir.unwrap_or(home);
+                    let binary = std::env::current_exe()?;
+                    let envs = searchspool::daemon::collect_service_env();
+                    let path = searchspool::daemon::install_service(
+                        &target,
+                        &home,
+                        &binary,
+                        &addr,
+                        &cfg.cache_dir,
+                        &envs,
+                    )
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                    println!(
+                        "installed {} service definition: {}",
+                        target,
+                        path.display()
+                    );
+                    if load {
+                        match target.as_str() {
+                            "launchd" => {
+                                let st = std::process::Command::new("launchctl")
+                                    .args([
+                                        "bootstrap",
+                                        &format!("gui/{}", std::process::id()),
+                                        &path.to_string_lossy(),
+                                    ])
+                                    .status();
+                                println!("launchctl bootstrap gui/<uid> exited: {st:?}");
+                            }
+                            "systemd" => {
+                                let st = std::process::Command::new("systemctl")
+                                    .args(["--user", "daemon-reload"])
+                                    .status();
+                                println!("systemctl daemon-reload: {st:?}");
+                                let st2 = std::process::Command::new("systemctl")
+                                    .args(["--user", "enable", "--now", "searchspool"])
+                                    .status();
+                                println!("systemctl enable --now: {st2:?}");
+                            }
+                            _ => {}
+                        }
+                    } else if target == "launchd" {
+                        println!(
+                            "load with: launchctl bootstrap gui/$(id -u) {}",
+                            path.display()
+                        );
+                    } else {
+                        println!("load with: systemctl --user daemon-reload && systemctl --user enable --now searchspool");
+                    }
+                }
+                ServiceCmd::Uninstall { target, home_dir } => {
+                    let home = home_dir.unwrap_or(home);
+                    let path = searchspool::daemon::uninstall_service(&target, &home)
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                    println!("removed {}", path.display());
+                }
+            }
+        }
+        Cmd::Stats => {
+            let engine = Engine::build(cfg)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&engine.metrics_snapshot())?
+            );
+        }
         Cmd::CacheStats => {
             let engine = Engine::build(cfg)?;
             let s = engine.stats();
@@ -195,6 +426,10 @@ async fn serve_http(cfg: Config, addr: String) -> anyhow::Result<()> {
         }
         v
     };
+    // Singleton lock (Runtime lane): only one daemon per cache dir.
+    // Held until axum exits; removed on drop if the pid still matches.
+    let _daemon_lock =
+        searchspool::daemon::DaemonLock::acquire(&cfg.cache_dir).map_err(|e| anyhow::anyhow!(e))?;
     let engine = Engine::build(cfg)?;
     let ct = tokio_util::sync::CancellationToken::new();
     let engine_for_service = engine.clone();
@@ -252,14 +487,49 @@ async fn serve_http(cfg: Config, addr: String) -> anyhow::Result<()> {
             next.run(req).await
         }
     };
+    // Health endpoint (ungated, counts only — no queries/secrets):
+    // liveness + namespace + headline counters for doctor/monitoring.
+    let health_engine = engine.clone();
+    let health = move || {
+        let e = health_engine.clone();
+        async move {
+            let m = e.metrics_snapshot();
+            axum::Json(serde_json::json!({
+                "status": "ok",
+                "version": env!("CARGO_PKG_VERSION"),
+                "backends": e.backend_names(),
+                "policy_namespace": m.policy_namespace,
+                "searches": m.engine.searches,
+                "search_cache_hits": m.engine.search_cache_hits,
+                "fetches": m.engine.fetches,
+                "rss_bytes": m.rss_bytes,
+            }))
+        }
+    };
     let router = axum::Router::new()
-        .route_service("/mcp", service)
-        .layer(axum::middleware::from_fn(guard));
+        .route("/healthz", axum::routing::get(health))
+        .merge(
+            axum::Router::new()
+                .route_service("/mcp", service)
+                .layer(axum::middleware::from_fn(guard)),
+        );
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(%bind, loopback = is_loopback, "searchspool streamable-http serving at /mcp");
+    #[cfg(unix)]
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            #[cfg(unix)]
+            {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = tokio::signal::ctrl_c().await;
+            }
             ct.cancel();
         })
         .await?;

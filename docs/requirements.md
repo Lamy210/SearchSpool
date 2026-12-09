@@ -5,6 +5,16 @@ Status legend: ✅ implemented+tested · 🟡 partial · ❌ not implemented ·
 files, acceptance test(s), and measurement (see `docs/benchmark.md`).
 Unverified items are never reported as passed.
 
+## Runtime/DX/Observability (PR-A, 2026-12-11)
+
+| Task | Status | Implementation | Acceptance tests | Measurement |
+|---|---|---|---|---|
+| Shared daemon + singleton lock + graceful shutdown | ✅ | `src/daemon.rs`, serve-http lock/health/SIGTERM | unit: lock alive/stale; live smoke: start/status/health/stop + second-instance refusal | daemon lifecycle verified manually 2026-12-11 |
+| Trust-boundary cache separation | 🟡 | policy_fp namespaces cache (existing); daemon is single-user by design (loopback/token) — multi-tenant separation ❌ documented in ADR-0011 | policy reopen integration test (earlier PR) | healthz reports namespace prefix |
+| doctor / setup / OpenCode connection | 🟡 | doctor+setup CLI ✅; OpenCode live connection smoke ❌ (manual ops item, config snippets verified against OpenCode v2 docs) | integration: doctor/setup/stats/service CLI test | doctor vs dead SearXNG verified live |
+| launchd/systemd user service | ✅ generation / ⚠ load unverified | plist/unit generators + install/uninstall (0600) | unit: file contents; integration: systemd install/uninstall in temp HOME | `--load` not executed in tests |
+| Observability metrics | ✅ | engine/cache/flight/backend/pool/token/RSS counters; stats CLI + cache_stats extension + /healthz | unit: percentile/RSS; integration: stats JSON shape | daemon healthz smoke |
+
 ## P0 tasks
 
 | Task | Status | Implementation | Acceptance tests | Measurement |

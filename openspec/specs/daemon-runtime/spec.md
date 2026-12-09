@@ -1,0 +1,51 @@
+# Capability: daemon-runtime
+
+## Requirements
+
+### Requirement: Singleton daemon lock
+
+`serve-http` SHALL acquire an exclusive lock file in the cache
+directory before binding. A second instance SHALL fail fast naming the
+holder pid. Stale locks whose pid is dead SHALL be reclaimed.
+
+#### Scenario: Second daemon instance
+
+- **WHEN** a daemon already holds the lock and another starts
+- **THEN** the second SHALL exit nonzero with an "already running" error.
+
+### Requirement: Daemon lifecycle commands
+
+`daemon start|stop|status|restart` SHALL manage a detached daemon
+(logs to `daemon.log`, pidfile `daemon.pid`). Stop SHALL send SIGTERM
+with a bounded grace period before SIGKILL. The daemon SHALL handle
+SIGTERM gracefully (drain in-flight requests).
+
+### Requirement: OS service registration
+
+`service install` SHALL generate a launchd plist or systemd user unit
+invoking `serve-http` with the configured address and SEARCHSPOOL_*
+environment, written with owner-only permissions. Loading the service
+is opt-in (`--load`).
+
+### Requirement: Health endpoint
+
+`GET /healthz` SHALL return counts-only JSON (status, version, backend
+names, policy namespace prefix, headline counters, RSS) without
+requiring auth and without exposing queries, URLs, or secrets. The
+Host/Origin/token guard SHALL apply to `/mcp` only.
+
+### Requirement: Doctor and setup
+
+`doctor` SHALL report pass/warn/fail checks (version, cache
+writability, backend configuration, live SearXNG reachability, daemon
+state, robots/SSRF posture) and exit nonzero on any FAIL. `setup`
+SHALL print or write OpenCode/Claude config snippets referencing
+environment variables by name, never secret values.
+
+### Requirement: Privacy-safe observability
+
+The `stats` CLI and `cache_stats` tool SHALL expose counters
+(cache L1/L2 hits, singleflight leaders/followers/promotions,
+per-backend ok/fail + latency percentiles, rate-limit rejections,
+HTTP pool hits/size, token sums, RSS) and SHALL NOT record queries,
+URLs, headers, or secret values.

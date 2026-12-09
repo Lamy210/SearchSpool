@@ -151,6 +151,32 @@ searchspool bench --live-search "tokio async"   # + one live timed search (failu
 searchspool serve-http --addr 127.0.0.1:8765   # --features http builds only
 ```
 
+## Shared daemon (optional)
+
+For many parallel agents, run one daemon instead of per-client stdio
+processes (single cache, singleflight domain — see ADR-0011):
+
+```sh
+cargo build --release --features http
+searchspool daemon start --addr 127.0.0.1:8765   # detached, singleton-locked
+searchspool daemon status
+curl localhost:8765/healthz                      # counts-only health
+searchspool daemon stop
+searchspool service install --target launchd     # or --target systemd; --load to enable now
+```
+
+Point clients at `http://127.0.0.1:8765/mcp` (remote MCP URL). The
+daemon is single-user trust-boundary: loopback by default; non-loopback
+binds require `SEARCHSPOOL_HTTP_TOKEN` plus a TLS-terminating proxy.
+
+## Doctor, setup, stats
+
+```sh
+searchspool doctor    # backend/cache/daemon/reachability checks (exit 1 on FAIL)
+searchspool setup     # print OpenCode + Claude config snippets (env refs only)
+searchspool stats     # JSON metrics: cache/flight/backend/pool/RSS/tokens (no queries/secrets)
+```
+
 ## Tools
 
 | Tool | Purpose |
@@ -172,7 +198,7 @@ random delimiter. Details and honest residual risks: `docs/security.md`,
 
 ## Status
 
-Pre-1.0 PoC (v0.1.0). 60 automated tests pass; offline bench and MCP
+Pre-1.0 PoC (v0.1.0). 67 automated tests pass; offline bench and MCP
 stdio/HTTP smoke tests measured (see `docs/benchmark.md`). Not yet measured:
 live fast-search P95 against a real SearXNG instance, 24 h soak, golden-set
 web nDCG (roadmap P1).

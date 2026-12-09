@@ -146,7 +146,9 @@ impl SearchCache {
                 query_key TEXT PRIMARY KEY, results_zstd BLOB NOT NULL,
                 created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
              CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(
-                canonical UNINDEXED, title, text, tokenize='trigram');",
+                canonical UNINDEXED, title, text, tokenize='trigram');
+             CREATE TABLE IF NOT EXISTS aliases(
+                requested TEXT PRIMARY KEY, final TEXT NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
         migrate_pages_schema(&conn)?;
         Ok(Self {
@@ -185,7 +187,7 @@ impl SearchCache {
             "CREATE TABLE pages(canonical TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL,
                 text_zstd BLOB NOT NULL, raw_hash BLOB NOT NULL, fetched_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, etag TEXT, last_modified TEXT, provider TEXT NOT NULL DEFAULT 'web_fetch');
              CREATE TABLE searches(query_key TEXT PRIMARY KEY, results_zstd BLOB NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
-             CREATE VIRTUAL TABLE pages_fts USING fts5(canonical UNINDEXED, title, text, tokenize='trigram');",
+             CREATE VIRTUAL TABLE pages_fts USING fts5(canonical UNINDEXED, title, text, tokenize='trigram'); CREATE TABLE aliases(requested TEXT PRIMARY KEY, final TEXT NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
         Ok(Self {
             db: Mutex::new(conn),
@@ -250,10 +252,12 @@ impl SearchCache {
         };
         let Ok(conn) = self.db.lock() else { return };
         let now = now_secs();
-        let _ = conn.execute(
+        if let Err(e) = conn.execute(
             "INSERT OR REPLACE INTO searches(query_key,results_zstd,created_at,expires_at) VALUES(?1,?2,?3,?4)",
             params![key, comp, now, now + ttl_secs],
-        );
+        ) {
+            tracing::warn!("search cache write failed: {e}");
+        }
     }
 
     fn row_to_page(&self, canonical: &str, row: PageRow) -> Option<std::sync::Arc<CachedPage>> {
@@ -335,9 +339,10 @@ impl SearchCache {
                 params![now + ttl_secs, canonical],
             );
         }
-        if let Some((v, _)) = self.l1_page.get(canonical) {
+        // Refresh the L1 Arc from DB so its expires_at field is not stale.
+        if let Some(fresh) = self.query_page_row(canonical, false) {
             self.l1_page
-                .insert(canonical.to_string(), (v, now + ttl_secs));
+                .insert(canonical.to_string(), (fresh, now + ttl_secs));
         }
     }
 
@@ -349,8 +354,29 @@ impl SearchCache {
                 params![canonical],
             );
             let _ = conn.execute("DELETE FROM pages WHERE canonical=?1", params![canonical]);
+            let _ = conn.execute("DELETE FROM aliases WHERE final=?1", params![canonical]);
         }
         self.l1_page.invalidate(canonical);
+    }
+
+    /// Redirect alias: requested canonical -> final canonical page key.
+    pub fn get_alias(&self, requested: &str) -> Option<String> {
+        let conn = self.db.lock().ok()?;
+        conn.query_row(
+            "SELECT final FROM aliases WHERE requested=?1",
+            params![requested],
+            |r| r.get(0),
+        )
+        .ok()
+    }
+
+    pub fn put_alias(&self, requested: &str, final_c: &str) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO aliases(requested,final,updated_at) VALUES(?1,?2,?3)",
+                params![requested, final_c, now_secs()],
+            );
+        }
     }
 
     /// Drop only the L1 entry (benchmark cold-path measurement).
@@ -358,15 +384,22 @@ impl SearchCache {
         self.l1_page.invalidate(canonical);
     }
 
-    fn db_bytes(&self) -> i64 {
+    /// Live (in-use) bytes excluding freelist pages. DELETE does not shrink
+    /// page_count (auto_vacuum is off), so capacity decisions must use live
+    /// bytes — otherwise eviction would remove everything before the
+    /// reported size moves.
+    fn db_live_bytes(&self) -> i64 {
         let Ok(conn) = self.db.lock() else { return 0 };
         let pc: i64 = conn
             .query_row("PRAGMA page_count", [], |r| r.get(0))
             .unwrap_or(0);
+        let fl: i64 = conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap_or(0);
         let ps: i64 = conn
             .query_row("PRAGMA page_size", [], |r| r.get(0))
             .unwrap_or(0);
-        pc * ps
+        (pc - fl).max(0) * ps
     }
 
     /// Throttled capacity enforcement (checked every 32 puts).
@@ -391,7 +424,7 @@ impl SearchCache {
             return;
         }
         for _ in 0..32 {
-            if self.db_bytes() <= max_bytes {
+            if self.db_live_bytes() <= max_bytes {
                 return;
             }
             let evicted_pages: Vec<String> = {
@@ -422,7 +455,13 @@ impl SearchCache {
                     "DELETE FROM searches WHERE query_key IN (SELECT query_key FROM searches ORDER BY created_at ASC LIMIT 100)",
                     [],
                 );
-                let _ = tx.commit();
+                let _ = tx.execute(
+                    "DELETE FROM aliases WHERE final NOT IN (SELECT canonical FROM pages)",
+                    [],
+                );
+                if let Err(e) = tx.commit() {
+                    tracing::warn!("page cache transaction commit failed: {e}");
+                }
                 cans
             };
             for c in &evicted_pages {
@@ -430,7 +469,7 @@ impl SearchCache {
             }
             if evicted_pages.is_empty() {
                 // No pages left; searches were trimmed above — loop rechecks size.
-                if self.db_bytes() > max_bytes {
+                if self.db_live_bytes() > max_bytes {
                     if let Ok(conn) = self.db.lock() {
                         let _ = conn.execute("DELETE FROM searches", []);
                     }
@@ -515,7 +554,9 @@ impl SearchCache {
                     "INSERT INTO pages_fts(canonical,title,text) VALUES(?1,?2,?3)",
                     params![canonical, title, text],
                 );
-                let _ = tx.commit();
+                if let Err(e) = tx.commit() {
+                    tracing::warn!("page cache transaction commit failed: {e}");
+                }
             }
         }
         self.l1_page.insert(

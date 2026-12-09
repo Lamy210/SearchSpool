@@ -32,10 +32,11 @@ impl Fetched {
     pub fn cache_max_age(&self) -> Option<i64> {
         let cc = self.cache_control.as_deref()?;
         for d in cc.split(',') {
-            let d = d.trim();
-            if let Some(v) = d.to_ascii_lowercase().strip_prefix("max-age=") {
-                if let Ok(n) = v.trim().parse::<i64>() {
-                    return Some(n);
+            let lower = d.trim().to_ascii_lowercase().replace(' ', "");
+            if let Some(v) = lower.strip_prefix("max-age=") {
+                let v = v.trim_matches('"');
+                if let Ok(n) = v.parse::<i64>() {
+                    return Some(n.max(0));
                 }
             }
         }
@@ -68,6 +69,9 @@ impl Fetched {
 pub struct FetchValidators {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    /// Canonical URL the validators belong to. Sent ONLY on a hop whose
+    /// canonical URL equals this (never leaked to other redirect targets).
+    pub expected_canonical: Option<String>,
 }
 
 /// True for any address that must never be fetched by default:
@@ -478,15 +482,21 @@ impl Fetcher {
                     "text/html,application/xhtml+xml,text/plain,application/json;q=0.9",
                 );
             if let Some(v) = validators {
-                if let (Some(et), false) = (
-                    &v.etag,
-                    v.etag.as_ref().map(|e| e.is_empty()).unwrap_or(true),
-                ) {
-                    req = req.header(reqwest::header::IF_NONE_MATCH, et.clone());
-                }
-                if let Some(lm) = &v.last_modified {
-                    if !lm.is_empty() {
-                        req = req.header(reqwest::header::IF_MODIFIED_SINCE, lm.clone());
+                let hop_matches = v
+                    .expected_canonical
+                    .as_deref()
+                    .map(|exp| crate::urlutil::canonicalize(current.as_str()) == exp)
+                    .unwrap_or(true);
+                if hop_matches {
+                    if let Some(et) = &v.etag {
+                        if !et.is_empty() {
+                            req = req.header(reqwest::header::IF_NONE_MATCH, et.clone());
+                        }
+                    }
+                    if let Some(lm) = &v.last_modified {
+                        if !lm.is_empty() {
+                            req = req.header(reqwest::header::IF_MODIFIED_SINCE, lm.clone());
+                        }
                     }
                 }
             }
@@ -633,6 +643,15 @@ impl Fetcher {
                 Err(_) => true,
             };
         }
+        // Re-check cache as leader (LOW-7 race window).
+        {
+            let cache = self.robots_cache.lock().unwrap();
+            if let Some((rules, fetched_at)) = cache.get(&origin) {
+                if fetched_at.elapsed() < Duration::from_secs(3600) {
+                    return rules.is_allowed(url.path());
+                }
+            }
+        }
         let guard = RobotsGuard {
             map: Some(self.robots_flight.clone()),
             key: Some(origin.clone()),
@@ -646,7 +665,9 @@ impl Fetcher {
         // CALLER's, so nested fetches cannot extend it.
         let robots_url = format!("{origin}/robots.txt");
         let robots_deadline = deadline.min(std::time::Instant::now() + Duration::from_secs(5));
-        let parsed = match Box::pin(self.fetch_inner(
+        // Only DEFINITIVE outcomes are cached (MEDIUM-3): transient failures
+        // allow-all for this call but are not cached for an hour.
+        let (parsed, cacheable) = match Box::pin(self.fetch_inner(
             &robots_url,
             512 * 1024,
             false,
@@ -655,11 +676,11 @@ impl Fetcher {
         ))
         .await
         {
-            Ok(f) if !f.not_modified => parse_robots(&String::from_utf8_lossy(&f.body)),
-            _ => RobotsRules::default(),
+            Ok(f) if !f.not_modified => (parse_robots(&String::from_utf8_lossy(&f.body)), true),
+            _ => (RobotsRules::default(), false),
         };
         let allowed = parsed.is_allowed(url.path());
-        {
+        if cacheable {
             let mut cache = self.robots_cache.lock().unwrap();
             if cache.len() >= 256 {
                 cache.clear();
@@ -676,8 +697,16 @@ impl Fetcher {
     /// (Hostnames are re-resolved here — unlike a_by-name cache lookup —
     /// so a DB written under laxer config cannot bypass today's guards.)
     pub async fn check_allowed(&self, url: &Url) -> Result<(), String> {
+        self.check_allowed_until(url, std::time::Instant::now() + Duration::from_secs(10))
+            .await
+    }
+
+    pub async fn check_allowed_until(
+        &self,
+        url: &Url,
+        deadline: std::time::Instant,
+    ) -> Result<(), String> {
         self.validate_url(url)?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let _ = self.resolve_and_pin(url, deadline).await?;
         if !self.robots_allowed(url, deadline).await {
             return Err(

@@ -20,7 +20,7 @@ Engine (src/engine.rs)
    │   fetch sem(8) — bounded queues = backpressure, never unbounded pile-up
    ├─ Fan-out:  fast = sequential fallback + early stop
    │            deep = parallel FuturesUnordered + deadline
-   │   backends (src/backend/): SearXNG (user instance) │ Brave (optional key)
+   │   backends (src/backend/): SearXNG (user instance) │ Brave/Tavily (optional keys)
    │                            │ DDG unofficial (opt-in, serialized gate, 1.2s min interval)
    ├─ Ranking (src/rank.rs): RRF(k=60) → signals → SimHash+Jaccard dedup → MMR(λ=0.7) → domain cap
    │                         └─ local FTS list (cached pages) joins fusion
@@ -54,7 +54,7 @@ Key invariants:
 | --- | --- |
 | `src/mcp.rs` | rmcp tools, params, server instructions, tool-vs-protocol errors |
 | `src/engine.rs` | orchestration: cache → singleflight → fan-out → rank → shape; fetch orchestration |
-| `src/backend/` | `SearchBackend` trait + typed `BackendError`; searxng/brave/ddg impls |
+| `src/backend/` | `SearchBackend` trait + typed `BackendError`; searxng/brave/tavily/ddg impls |
 | `src/rank.rs` | RRF, authority/version/language signals, SimHash, Jaccard, MMR, domain cap |
 | `src/cache.rs` | SQLite WAL schema, zstd page/search store, FTS5 trigram, L1 Moka wiring |
 | `src/fetch.rs` | SSRF-safe fetcher, robots cache/policy |
@@ -65,9 +65,10 @@ Key invariants:
 
 ## Cache schema (SQLite, one file `~/.cache/searchspool/searchspool.db`)
 
-- `pages(canonical PK, url, title, text_zstd, raw_hash(BLAKE3), fetched_at, expires_at)`
+- `pages(canonical PK, url, title, text_zstd, raw_hash(BLAKE3), fetched_at, expires_at, etag, last_modified, provider)`
+- `aliases(requested PK, final, updated_at)` — redirector→final-page resolution
 - `searches(query_key PK, results_zstd, created_at, expires_at)` — query_key =
-  BLAKE3(normalised query, lang, category, count, mode)
+  BLAKE3(normalised query, lang, category, count, mode, backend_fingerprint, doc_version)
 - `pages_fts(canonical UNINDEXED, title, text)` FTS5 `tokenize='trigram'`
   (chosen over unicode61 for Japanese substring recall; Lindera pre-tokenisation
   is a measured P1 experiment — see ADR-0003)

@@ -7,7 +7,7 @@ Status: accepted. Date: 2026-12-10. Supersedes parts of ADR-0006 (deadline accou
 **Concurrency gates (in `src/engine.rs` / `src/fetch.rs`):**
 - Search leaders hold one of `search_concurrency` (default 16) slots;
   followers waiting on singleflight hold none. Queue wait is bounded
-  (`queue_timeout_secs`, default 5s) → retryable backpressure error.
+  (`queue_timeout_secs`, default 3s — below the 4s fast overall deadline so the backpressure error is reachable in both modes) → retryable backpressure error.
 - Per-backend gates: non-serialized backends ≤ `backend_concurrency`
   (default 4) concurrent calls; serialized backends 1. Gate wait shares
   the call's deadline; timeout surfaces as a typed rate-limit.
@@ -36,7 +36,7 @@ costs at most one duplicate execution, never a poisoned key.
 update on every call. Fast mode orders legitimate backends by learned
 success rate then latency (config order breaks ties; serialized/
 unofficial backends always last by policy). Deep mode terminates early
-once ≥2 backends succeeded and ≥4×count hits are fused material.
+once ≥2 backends succeeded and ≥2×count hits are collected (deep mode asks each backend for 2×count, clamped to 50, so the threshold is reachable with 2–3 backends).
 
 ## Consequences
 

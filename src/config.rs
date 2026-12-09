@@ -60,7 +60,7 @@ impl Default for Config {
             max_url_chars: 4096,
             search_concurrency: 16,
             backend_concurrency: 4,
-            queue_timeout_secs: 5,
+            queue_timeout_secs: 3,
             extract_timeout_secs: 10,
             cache_max_bytes: 256 * 1024 * 1024,
             tavily_api_key: None,

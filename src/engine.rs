@@ -49,6 +49,9 @@ pub struct Engine {
     /// Per-backend concurrency gates (rate limiting / load protection).
     backend_gates: std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>,
     backend_stats: Arc<std::sync::Mutex<std::collections::HashMap<String, BackendStat>>>,
+    /// Per-key backend traces written by leaders, read by ALL callers
+    /// (followers included) after singleflight coalescing (LOW-1).
+    traces: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
     /// Hash of the configured backend set: separates provider results in
     /// the search cache when configuration changes (provider fingerprint).
     backend_fingerprint: String,
@@ -154,6 +157,7 @@ impl Engine {
             search_sem,
             backend_gates,
             backend_stats: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            traces: std::sync::Mutex::new(std::collections::HashMap::new()),
             backend_fingerprint,
             counter: AtomicU64::new(0),
         })
@@ -252,23 +256,29 @@ impl Engine {
                 legit.push((i, b.clone()));
             }
         }
+        // Snapshot stats ONCE: sorting on concurrently-mutating values
+        // could violate the comparator contract (review MEDIUM-2).
+        let snapshot: std::collections::HashMap<String, BackendStat> = backends
+            .iter()
+            .map(|b| (b.name().to_string(), self.stat_snapshot(b.name())))
+            .collect();
+        let rate = |name: &str| {
+            let s = &snapshot[name];
+            let tot = s.ok + s.fail;
+            if tot == 0 {
+                0.5
+            } else {
+                s.ok as f64 / tot as f64
+            }
+        };
         legit.sort_by(|(ia, a), (ib, b)| {
-            let sa = self.stat_snapshot(a.name());
-            let sb = self.stat_snapshot(b.name());
-            let rate = |s: &BackendStat| {
-                let tot = s.ok + s.fail;
-                if tot == 0 {
-                    0.5
-                } else {
-                    s.ok as f64 / tot as f64
-                }
-            };
-            rate(&sb)
-                .partial_cmp(&rate(&sa))
+            rate(b.name())
+                .partial_cmp(&rate(a.name()))
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| {
-                    sa.ema_ms
-                        .partial_cmp(&sb.ema_ms)
+                    snapshot[a.name()]
+                        .ema_ms
+                        .partial_cmp(&snapshot[b.name()].ema_ms)
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
                 .then_with(|| ia.cmp(ib))
@@ -295,19 +305,25 @@ impl Engine {
         overall_deadline: Instant,
     ) -> (String, Result<Vec<SearchResult>, BackendError>, bool) {
         let name = b.name().to_string();
-        let remaining = overall_deadline.saturating_duration_since(Instant::now());
-        let effective = timeout_dur.min(remaining);
-        if effective.is_zero() {
+        // ONE call deadline shared by gate wait + search (review MEDIUM-1):
+        // waiting for the gate consumes the backend's time budget.
+        let call_deadline = Instant::now() + timeout_dur;
+        let call_deadline = call_deadline.min(overall_deadline);
+        let remaining = call_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return (name, Err(BackendError::Timeout), false);
         }
         // Gate acquisition (rate limit / per-backend concurrency).
+        let gate_started = Instant::now();
         let permit = match self.backend_gates.get(&name) {
             Some(gate) => {
                 let gate = gate.clone();
-                match tokio::time::timeout(effective, gate.acquire_owned()).await {
+                match tokio::time::timeout(remaining, gate.acquire_owned()).await {
                     Ok(Ok(p)) => Some(p),
                     _ => {
-                        self.record_stat(&name, false, 0.0);
+                        // Record the actual wait (congestion signal), not 0ms.
+                        let waited = gate_started.elapsed().as_secs_f64() * 1000.0;
+                        self.record_stat(&name, false, waited);
                         return (
                             name,
                             Err(BackendError::RateLimited {
@@ -321,7 +337,12 @@ impl Engine {
             None => None,
         };
         let started = Instant::now();
-        let result = tokio::time::timeout(effective, b.search(query, count, lang)).await;
+        let search_budget = call_deadline.saturating_duration_since(Instant::now());
+        if search_budget.is_zero() {
+            self.record_stat(&name, false, started.elapsed().as_secs_f64() * 1000.0);
+            return (name, Err(BackendError::Timeout), false);
+        }
+        let result = tokio::time::timeout(search_budget, b.search(query, count, lang)).await;
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         let (out, is_gate) = match result {
             Ok(Ok(hits)) => {
@@ -409,9 +430,12 @@ impl Engine {
                     let engine = self;
                     let q = query.to_string();
                     let l = lang.to_string();
+                    // Deep mode over-requests 2x per backend so the early-exit
+                    // threshold below is reachable with 2-3 backends.
+                    let deep_count = (count * 2).clamp(1, 50);
                     futs.push(async move {
                         engine
-                            .call_backend(b, &q, count, &l, per_backend, deadline)
+                            .call_backend(b, &q, deep_count, &l, per_backend, deadline)
                             .await
                     });
                 }
@@ -422,7 +446,10 @@ impl Engine {
                     if futs.is_empty() || Instant::now() >= deadline {
                         break;
                     }
-                    let remain = deadline.duration_since(Instant::now());
+                    let remain = deadline.saturating_duration_since(Instant::now());
+                    if remain.is_zero() {
+                        break;
+                    }
                     match tokio::time::timeout(remain, futs.next()).await {
                         Ok(Some((name, Ok(hits), is_gate))) => {
                             total_hits += hits.len();
@@ -430,11 +457,11 @@ impl Engine {
                             trace.push(format!("{name}:ok({})", hits.len()));
                             lists.push(hits);
                             // Adaptive early termination: >=2 backends agree
-                            // and we have 4x the requested material — remaining
+                            // and we have 2x the requested material (backends were asked for 2x each) — remaining
                             // slow backends cannot change the fused top-count
                             // enough to justify their latency (reviewed tradeoff,
                             // trace records the exit).
-                            if successes >= 2 && total_hits >= count.saturating_mul(4) {
+                            if successes >= 2 && total_hits >= count.saturating_mul(2) {
                                 trace.push("deep_early_exit".into());
                                 break;
                             }
@@ -569,7 +596,14 @@ impl Engine {
                     .map_err(|_| "search queue full (backpressure): retry shortly".to_string())?
                     .map_err(|_| "search gate closed".to_string())?;
                 let (mut lists, trace) = this.fanout(&q, c, &l, mode).await?;
-                *trace_for_leader.lock().unwrap() = trace;
+                *trace_for_leader.lock().unwrap() = trace.clone();
+                {
+                    let mut map = this.traces.lock().unwrap();
+                    if map.len() >= 256 {
+                        map.clear();
+                    }
+                    map.insert(key_for_leader.clone(), trace);
+                }
                 // Local full-text hits over the page cache join fusion as
                 // one more list (whenever they exist).
                 let local = this.local_list(&q, c);
@@ -578,9 +612,24 @@ impl Engine {
                 }
                 let ranked =
                     rank::rank_results_for_query_version(&lists, category, &q, doc_version);
-                this.cache
-                    .put_search(&key_for_leader, &ranked, this.cfg.search_ttl_secs);
-                this.cache.enforce_capacity(this.cfg.cache_max_bytes);
+                // DB write off the async reactor (review MEDIUM-8): JSON+
+                // zstd+SQLite run in spawn_blocking, awaited to completion
+                // so the flight entry releases only after the write lands.
+                {
+                    let put_cache = this.cache.clone();
+                    let put_key = key_for_leader.clone();
+                    let put_ranked = ranked.clone();
+                    let ttl = this.cfg.search_ttl_secs;
+                    let cap = this.cfg.cache_max_bytes;
+                    let join = tokio::task::spawn_blocking(move || {
+                        put_cache.put_search(&put_key, &put_ranked, ttl);
+                        put_cache.enforce_capacity(cap);
+                    })
+                    .await;
+                    if let Err(e) = join {
+                        tracing::warn!("search cache write task failed: {e}");
+                    }
+                }
                 Ok(ranked)
             }
         });
@@ -593,7 +642,13 @@ impl Engine {
                 ))
             }
         };
-        let trace = trace_slot.lock().unwrap().clone();
+        let trace = this
+            .traces
+            .lock()
+            .unwrap()
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| trace_slot.lock().unwrap().clone());
         let results: Vec<SearchResult> = ranked.iter().take(count).cloned().collect();
         let text = format_results(&results, budget);
         Ok(SearchOutput {
@@ -694,13 +749,25 @@ impl Engine {
         // robots checks for BOTH the requested and the stored final URL.
         let mut expired_page: Option<std::sync::Arc<crate::cache::CachedPage>> = None;
         let mut fresh_data: Option<FetchedData> = None;
-        if let Some(page) = self.cache.get_page_any(&canonical) {
+        // Redirect alias: requested canonical -> final canonical key.
+        let lookup_canonical = self
+            .cache
+            .get_alias(&canonical)
+            .unwrap_or_else(|| canonical.clone());
+        if let Some(page) = self.cache.get_page_any(&lookup_canonical) {
             if crate::urlutil::canonicalize(&page.url) != page.canonical {
-                self.cache.evict_page(&canonical);
+                self.cache.evict_page(&lookup_canonical);
             } else if page.expires_at > now {
-                self.fetcher.check_allowed(&parsed).await?;
+                // ONE policy deadline shared by both checks (MEDIUM-6).
+                let policy_deadline =
+                    std::time::Instant::now() + Duration::from_secs(self.cfg.fetch_timeout_secs);
+                self.fetcher
+                    .check_allowed_until(&parsed, policy_deadline)
+                    .await?;
                 if let Ok(final_parsed) = url::Url::parse(&page.url) {
-                    self.fetcher.check_allowed(&final_parsed).await?;
+                    self.fetcher
+                        .check_allowed_until(&final_parsed, policy_deadline)
+                        .await?;
                 }
                 fresh_data = Some(FetchedData {
                     title: page.title.clone(),
@@ -724,6 +791,7 @@ impl Engine {
                 .map(|pg| crate::fetch::FetchValidators {
                     etag: pg.etag.clone(),
                     last_modified: pg.last_modified.clone(),
+                    expected_canonical: Some(pg.canonical.clone()),
                 });
             let leader_url = url.to_string();
             let leader_page = expired_page.clone();
@@ -750,6 +818,9 @@ impl Engine {
                         let Some(page) = leader_page else {
                             return Err("304 without cached page".into());
                         };
+                        if crate::urlutil::canonicalize(&fetched.final_url) != page.canonical {
+                            return Err("304 for unexpected final URL (refusing to serve mismatched cache)".into());
+                        }
                         let ttl = fetched.cache_max_age().map(|m| m.min(page_ttl_cfg)).unwrap_or(page_ttl_cfg);
                         cache.touch_page(&page.canonical, ttl);
                         return Ok(FetchedData {
@@ -768,7 +839,7 @@ impl Engine {
                             tokio::task::spawn_blocking(move || extract::extract_html(&html_owned, &base)),
                         )
                         .await
-                        .map_err(|_| "extraction timed out".to_string())?
+                        .map_err(|_| crate::singleflight::LEADER_CANCELLED.to_string())?
                         .map_err(|e| format!("extraction task failed: {e}"))?;
                         (ex.title, ex.text)
                     } else {
@@ -790,14 +861,22 @@ impl Engine {
                         let f_text = text.clone();
                         let etag = fetched.etag.clone();
                         let lm = fetched.last_modified.clone();
-                        // DB write (zstd + transaction) off the reactor, bounded.
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(5),
-                            tokio::task::spawn_blocking(move || {
-                                put_cache.put_page_full(&crate::cache::PagePut { url: &f_url, canonical: &f_canon, title: &f_title, text: &f_text, raw: &raw_body, ttl_secs: ttl, etag: etag.as_deref(), last_modified: lm.as_deref(), provider: "web_fetch" });
-                            }),
-                        )
+                        // DB write (zstd + transaction) off the reactor.
+                        // AWAITED to completion (SQLite busy_timeout bounds
+                        // it): the flight entry is released only after the
+                        // write lands, so no duplicate leader can fetch
+                        // while a write is still queued (review MEDIUM-4B).
+                        let req_canon = canonical.clone();
+                        let join = tokio::task::spawn_blocking(move || {
+                            put_cache.put_page_full(&crate::cache::PagePut { url: &f_url, canonical: &f_canon, title: &f_title, text: &f_text, raw: &raw_body, ttl_secs: ttl, etag: etag.as_deref(), last_modified: lm.as_deref(), provider: "web_fetch" });
+                            if f_canon != req_canon {
+                                put_cache.put_alias(&req_canon, &f_canon);
+                            }
+                        })
                         .await;
+                        if let Err(e) = join {
+                            tracing::warn!("page cache write task failed: {e}");
+                        }
                         cache.enforce_capacity(cache_max);
                     }
                     Ok(FetchedData { title, text, final_url, from_cache: false })

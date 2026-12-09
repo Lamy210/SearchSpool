@@ -391,3 +391,58 @@ async fn hard_input_limits_are_enforced() {
         .unwrap_err();
     assert!(err.contains("32"), "err: {err}");
 }
+
+#[tokio::test]
+async fn redirect_fetches_are_cached_under_alias() {
+    // HIGH-1 regression: second fetch of a redirector must hit the cache
+    // (via requested->final alias) without a second upstream page hit.
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let url = format!("{}/redir", mock.base);
+    let o1 = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(!o1.from_cache);
+    assert_eq!(mock.page_hits.load(Ordering::SeqCst), 1);
+    let o2 = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(
+        o2.from_cache,
+        "second redirector fetch must be served from cache via alias"
+    );
+    assert_eq!(
+        mock.page_hits.load(Ordering::SeqCst),
+        1,
+        "no duplicate upstream page fetch"
+    );
+}
+
+#[tokio::test]
+async fn deep_early_exit_is_traced() {
+    // Two backends (same mock twice), count=2: deep over-requests 2x each;
+    // after 2 successes with >=4 total hits the exit must fire and trace.
+    let mock = start_mock().await;
+    let mut cfg = test_cfg(&mock);
+    cfg.searxng_urls = vec![mock.base.clone(), mock.base.clone()];
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let out = engine
+        .web_search(
+            "tokio async",
+            Some(2),
+            Category::General,
+            None,
+            Mode::Deep,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.backend_trace.iter().any(|t| t == "deep_early_exit"),
+        "trace: {:?}",
+        out.backend_trace
+    );
+}

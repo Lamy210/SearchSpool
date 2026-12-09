@@ -9,7 +9,7 @@ pub type SharedResult<V> = Result<Arc<V>, String>;
 
 /// Sentinel: leader was cancelled before completing. Followers seeing this
 /// MUST retry leadership instead of receiving a spurious failure.
-const LEADER_CANCELLED: &str = "singleflight leader cancelled";
+pub const LEADER_CANCELLED: &str = "singleflight leader cancelled";
 
 struct Cell<V> {
     state: Mutex<Option<SharedResult<V>>>,

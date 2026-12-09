@@ -49,6 +49,27 @@ fn json_ld_rescue(html: &str) -> Option<String> {
     best
 }
 
+/// Iterative DOM depth measure (no recursion). Pages deeper than the
+/// cap skip the Readability candidate entirely (its internal scoring
+/// walks are not depth-bounded by us) and use the guarded heuristic path.
+fn max_dom_depth(html: &str) -> usize {
+    let doc = Html::parse_document(html);
+    let mut max = 0usize;
+    let mut stack: Vec<(Ref, usize)> = doc.tree.root().children().map(|c| (c, 1)).collect();
+    while let Some((node, depth)) = stack.pop() {
+        if matches!(node.value(), Node::Element(_)) {
+            max = max.max(depth);
+            if max > 100 {
+                return max;
+            }
+        }
+        for c in node.children() {
+            stack.push((c, depth + 1));
+        }
+    }
+    max
+}
+
 fn heuristic_text(html: &str, url: &str) -> String {
     let doc = Html::parse_document(html);
     let body_html = {
@@ -85,56 +106,62 @@ fn candidate_score(text: &str) -> f64 {
 
 pub fn extract_html(html: &str, url: &str) -> ExtractedPage {
     let heuristic = heuristic_text(html, url);
-    if let Ok(mut r) = dom_smoothie::Readability::new(html.to_string(), Some(url), None) {
-        if let Ok(article) = r.parse() {
-            let text = html_fragment_to_text(&article.content, url);
-            if text.trim().chars().count() >= 80 {
-                // Cascade: if the semantic <article>/<main> candidate is
-                // structurally richer (code/headings) and not tiny compared
-                // to the Readability pick, prefer it — Readability can pick
-                // a long sidebar subtree on boilerplate-heavy pages.
-                // JSON-LD rescue must be reachable even when Readability
-                // returned >=80 chars of boilerplate (review M11).
-                let lacks_structure =
-                    !text.contains("```") && !text.lines().any(|l| l.trim_start().starts_with('#'));
-                if lacks_structure {
-                    if let Some(body) = json_ld_rescue(html) {
-                        if body.chars().count() > text.chars().count() * 2 {
-                            return ExtractedPage {
-                                title: non_empty(article.title.to_string())
-                                    .unwrap_or_else(|| title_fallback(html, url)),
-                                text: body,
-                                published: article.published_time.as_ref().map(|s| s.to_string()),
-                            };
+    let too_deep = max_dom_depth(html) > 100;
+    if !too_deep {
+        if let Ok(mut r) = dom_smoothie::Readability::new(html.to_string(), Some(url), None) {
+            if let Ok(article) = r.parse() {
+                let text = html_fragment_to_text(&article.content, url);
+                if text.trim().chars().count() >= 80 {
+                    // Cascade: if the semantic <article>/<main> candidate is
+                    // structurally richer (code/headings) and not tiny compared
+                    // to the Readability pick, prefer it — Readability can pick
+                    // a long sidebar subtree on boilerplate-heavy pages.
+                    // JSON-LD rescue must be reachable even when Readability
+                    // returned >=80 chars of boilerplate (review M11).
+                    let lacks_structure = !text.contains("```")
+                        && !text.lines().any(|l| l.trim_start().starts_with('#'));
+                    if lacks_structure {
+                        if let Some(body) = json_ld_rescue(html) {
+                            if body.chars().count() > text.chars().count() * 2 {
+                                return ExtractedPage {
+                                    title: non_empty(article.title.to_string())
+                                        .unwrap_or_else(|| title_fallback(html, url)),
+                                    text: body,
+                                    published: article
+                                        .published_time
+                                        .as_ref()
+                                        .map(|s| s.to_string()),
+                                };
+                            }
                         }
                     }
-                }
-                let h_len = heuristic.chars().count();
-                let t_len = text.chars().count();
-                let code_only_in_heuristic = heuristic.contains("```") && !text.contains("```");
-                let headings_only_in_heuristic =
-                    heuristic.lines().any(|l| l.trim_start().starts_with('#'))
-                        && !text.lines().any(|l| l.trim_start().starts_with('#'))
-                        && h_len * 2 >= t_len;
-                let prefer_heuristic = h_len >= 80
-                    && (code_only_in_heuristic
-                        || headings_only_in_heuristic
-                        || (candidate_score(&heuristic) > candidate_score(&text)
-                            && h_len * 5 >= t_len * 2));
-                if prefer_heuristic {
+                    let h_len = heuristic.chars().count();
+                    let t_len = text.chars().count();
+                    let code_only_in_heuristic = heuristic.contains("```") && !text.contains("```");
+                    let headings_only_in_heuristic =
+                        heuristic.lines().any(|l| l.trim_start().starts_with('#'))
+                            && !text.lines().any(|l| l.trim_start().starts_with('#'))
+                            && h_len * 2 >= t_len;
+                    let prefer_heuristic = h_len >= 80
+                        && (code_only_in_heuristic
+                            || headings_only_in_heuristic
+                            || (candidate_score(&heuristic) > candidate_score(&text)
+                                && h_len * 5 >= t_len * 2));
+                    if prefer_heuristic {
+                        return ExtractedPage {
+                            title: non_empty(article.title.to_string())
+                                .unwrap_or_else(|| title_fallback(html, url)),
+                            text: heuristic,
+                            published: article.published_time.as_ref().map(|s| s.to_string()),
+                        };
+                    }
                     return ExtractedPage {
                         title: non_empty(article.title.to_string())
                             .unwrap_or_else(|| title_fallback(html, url)),
-                        text: heuristic,
+                        text,
                         published: article.published_time.as_ref().map(|s| s.to_string()),
                     };
                 }
-                return ExtractedPage {
-                    title: non_empty(article.title.to_string())
-                        .unwrap_or_else(|| title_fallback(html, url)),
-                    text,
-                    published: article.published_time.as_ref().map(|s| s.to_string()),
-                };
             }
         }
     }
@@ -184,7 +211,7 @@ pub fn html_fragment_to_text(fragment: &str, base_url: &str) -> String {
     let doc = Html::parse_fragment(fragment);
     let mut out = String::new();
     for node in doc.tree.root().children() {
-        walk(node, base_url, &mut out);
+        walk(node, base_url, &mut out, 0);
     }
     normalize_ws(&out)
 }
@@ -196,7 +223,13 @@ fn elem_name(node: &scraper::node::Node) -> Option<String> {
     }
 }
 
-fn walk(node: Ref, base: &str, out: &mut String) {
+const MAX_WALK_DEPTH: usize = 64;
+
+fn walk(node: Ref, base: &str, out: &mut String, depth: usize) {
+    if depth > MAX_WALK_DEPTH {
+        collect_text_iterative(node, out);
+        return;
+    }
     match node.value() {
         Node::Text(t) => {
             let s = t.text.trim();
@@ -219,24 +252,24 @@ fn walk(node: Ref, base: &str, out: &mut String) {
                     out.push_str(&"#".repeat(name[1..].parse::<usize>().unwrap_or(2)));
                     out.push(' ');
                     for c in node.children() {
-                        walk_inline(c, base, out);
+                        walk_inline(c, base, out, depth + 1);
                     }
                     out.push_str("\n\n");
                 }
                 "pre" => {
                     push_blank(out);
                     out.push_str("```\n");
-                    collect_text(node, out);
+                    collect_text(node, out, depth + 1);
                     out.push_str("\n```\n\n");
                 }
                 "code" => {
                     out.push('`');
-                    collect_text(node, out);
+                    collect_text(node, out, depth + 1);
                     out.push('`');
                 }
                 "table" => {
                     push_blank(out);
-                    walk_table(node, base, out);
+                    walk_table(node, base, out, depth + 1);
                     out.push_str("\n\n");
                 }
                 "tr" => {
@@ -246,7 +279,7 @@ fn walk(node: Ref, base: &str, out: &mut String) {
                             if n == "td" || n == "th" {
                                 let mut s = String::new();
                                 for cc in c.children() {
-                                    walk_inline(cc, base, &mut s);
+                                    walk_inline(cc, base, &mut s, depth + 1);
                                 }
                                 cells.push(s.trim().to_string());
                             }
@@ -263,7 +296,7 @@ fn walk(node: Ref, base: &str, out: &mut String) {
                     }
                     out.push_str("- ");
                     for c in node.children() {
-                        walk(c, base, out);
+                        walk(c, base, out, depth + 1);
                     }
                     out.push('\n');
                 }
@@ -271,7 +304,7 @@ fn walk(node: Ref, base: &str, out: &mut String) {
                     push_blank(out);
                     out.push_str("> ");
                     for c in node.children() {
-                        walk_inline(c, base, out);
+                        walk_inline(c, base, out, depth + 1);
                     }
                     out.push_str("\n\n");
                 }
@@ -279,7 +312,7 @@ fn walk(node: Ref, base: &str, out: &mut String) {
                 | "figcaption" => {
                     let before_len = out.len();
                     for c in node.children() {
-                        walk(c, base, out);
+                        walk(c, base, out, depth + 1);
                     }
                     if name == "p" && out.len() > before_len {
                         out.push_str("\n\n");
@@ -292,18 +325,18 @@ fn walk(node: Ref, base: &str, out: &mut String) {
                     // Link text only: URLs are already known to the caller and
                     // inline URLs are a major token sink.
                     for c in node.children() {
-                        walk_inline(c, base, out);
+                        walk_inline(c, base, out, depth + 1);
                     }
                     let _ = base;
                 }
                 "strong" | "b" | "em" | "i" | "span" | "small" => {
                     for c in node.children() {
-                        walk_inline(c, base, out);
+                        walk_inline(c, base, out, depth + 1);
                     }
                 }
                 _ => {
                     for c in node.children() {
-                        walk(c, base, out);
+                        walk(c, base, out, depth + 1);
                     }
                 }
             }
@@ -312,7 +345,11 @@ fn walk(node: Ref, base: &str, out: &mut String) {
     }
 }
 
-fn walk_inline(node: Ref, _base: &str, out: &mut String) {
+fn walk_inline(node: Ref, _base: &str, out: &mut String, depth: usize) {
+    if depth > MAX_WALK_DEPTH {
+        collect_text_iterative(node, out);
+        return;
+    }
     // Inline rendering inside headings/links: text + code markers only.
     match node.value() {
         Node::Text(t) => {
@@ -331,7 +368,7 @@ fn walk_inline(node: Ref, _base: &str, out: &mut String) {
             }
             if name == "code" {
                 out.push('`');
-                collect_text(node, out);
+                collect_text(node, out, depth + 1);
                 out.push('`');
                 return;
             }
@@ -340,33 +377,66 @@ fn walk_inline(node: Ref, _base: &str, out: &mut String) {
                 return;
             }
             for c in node.children() {
-                walk_inline(c, _base, out);
+                walk_inline(c, _base, out, depth + 1);
             }
         }
         _ => {}
     }
 }
 
-fn collect_text(node: Ref, out: &mut String) {
+/// Iterative (explicit-stack) text collection for over-deep subtrees:
+/// preserves all descendant text without recursive stack growth.
+/// Node budget bounds work on pathological pages.
+fn collect_text_iterative(node: Ref, out: &mut String) {
+    let mut stack: Vec<Ref> = vec![node];
+    let mut visited = 0usize;
+    while let Some(n) = stack.pop() {
+        visited += 1;
+        if visited > 100_000 {
+            break;
+        }
+        match n.value() {
+            Node::Text(t) => {
+                out.push_str(&t.text);
+                out.push(' ');
+            }
+            Node::Element(el) => {
+                if el.name.local.to_string().eq_ignore_ascii_case("br") {
+                    out.push('\n');
+                    continue;
+                }
+                let mut kids: Vec<Ref> = n.children().collect();
+                kids.reverse();
+                stack.extend(kids);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_text(node: Ref, out: &mut String, depth: usize) {
     match node.value() {
         Node::Text(t) => out.push_str(&t.text),
         Node::Element(n) if n.name.local.to_string().eq_ignore_ascii_case("br") => out.push('\n'),
+        Node::Element(_) if depth > MAX_WALK_DEPTH => {
+            collect_text_iterative(node, out);
+        }
         _ => {
             for c in node.children() {
-                collect_text(c, out);
+                collect_text(c, out, depth + 1);
             }
         }
     }
 }
 
-fn walk_table(node: Ref, base: &str, out: &mut String) {
+fn walk_table(node: Ref, base: &str, out: &mut String, depth: usize) {
     for c in node.children() {
         match c.value() {
             Node::Element(e) if e.name.local.to_string().eq_ignore_ascii_case("tr") => {
                 // reuse tr handling via walk on a temp buffer segment
-                walk(c, base, out);
+                walk(c, base, out, depth + 1);
             }
-            Node::Element(_) => walk_table(c, base, out),
+            Node::Element(_) => walk_table(c, base, out, depth + 1),
             _ => {}
         }
     }
@@ -710,6 +780,20 @@ mod tests {
             "{terms:?}"
         );
     }
+    #[test]
+    fn deeply_nested_page_does_not_overflow() {
+        let depth = 300;
+        let open: String = "<div>".repeat(depth);
+        let close: String = "</div>".repeat(depth);
+        let html = format!("<html><head><title>Deep</title></head><body>{open}<p>deep needle text here for testing purposes today</p>{close}</body></html>");
+        let ex = extract_html(&html, "https://example.com/deep");
+        assert!(
+            ex.text.contains("deep needle"),
+            "text tail: {}",
+            &ex.text[ex.text.len().saturating_sub(120)..]
+        );
+    }
+
     #[test]
     fn table_rows_preserved() {
         let html = "<html><body><article><table><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>2</td></tr></table><p>Some explanatory paragraph about the table contents here.</p></article></body></html>";

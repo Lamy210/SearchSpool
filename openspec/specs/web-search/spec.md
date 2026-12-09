@@ -7,7 +7,7 @@
 The system SHALL obtain results through a `SearchBackend` trait whose
 implementations preserve per-hit `source` attribution through fusion.
 Configured order SHALL be: user SearXNG instances, Brave (when keyed),
-DDG unofficial (only when explicitly enabled).
+Tavily (when keyed), DDG unofficial (only when explicitly enabled).
 
 #### Scenario: No backend configured
 

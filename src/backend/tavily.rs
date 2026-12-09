@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// Tavily `/search` request body. The API key travels in the JSON
 /// body (per Tavily's documented minimal shape), never in the URL,
 /// so `map_reqwest_err`'s no-URL-display rule still protects it.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)] // no Debug: struct carries the API key
 struct TavilyRequest<'a> {
     api_key: &'a str,
     query: &'a str,

@@ -6,7 +6,7 @@ Detail and evidence mapping: `docs/requirements.md`.
 ## P0 — concurrency, deadlines, integrity, limits (2026-12-10, this PR)
 
 - ✅ Engine-wide parallel control (search sem 16), per-backend rate gates (4 / serialized 1), backpressure queue timeouts, fetch sem 8 incl. robots
-- ✅ Strict threaded deadlines: DNS ≤ min(5s, remaining) → robots (same deadline slice) → hops (per-request remaining) → body chunks → extraction timeout → DB write timeout. Blocking-parse cancellation is caller-release only (tokio limitation, documented)
+- ✅ Strict threaded deadlines: DNS ≤ min(5s, remaining) → robots (same deadline slice) → hops (per-request remaining) → body chunks → extraction caller-timeout → DB writes awaited (busy_timeout-bounded). Blocking-parse cancellation is caller-release only (tokio limitation, documented)
 - ✅ Cache-hit integrity: final-URL canonical check + evict, full DNS+robots revalidation on requested AND stored URLs, literal filter for local-FTS fusion
 - ✅ Hard limits: query ≤1000 chars, URL ≤4096 chars, batch ≤32, budgets clamped (search ≤8000 / fetch ≤12000)
 - ✅ Whole-output token budgets incl. headers/errors/wrappers; URLs never truncated (over-budget hits dropped with omission note)

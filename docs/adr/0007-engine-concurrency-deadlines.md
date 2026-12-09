@@ -36,7 +36,7 @@ costs at most one duplicate execution, never a poisoned key.
 update on every call. Fast mode orders legitimate backends by learned
 success rate then latency (config order breaks ties; serialized/
 unofficial backends always last by policy). Deep mode terminates early
-once ≥2 backends succeeded and ≥2×count hits are collected (deep mode asks each backend for 2×count, clamped to 50, so the threshold is reachable with 2–3 backends).
+once ≥2 backends succeeded and ≥2×count hits are collected (deep mode asks each backend for 2×count, clamped to 20 per-backend ceilings, so the threshold is reachable with 2–3 backends).
 
 ## Consequences
 

@@ -423,8 +423,8 @@ impl SearchCache {
         self.enforce_capacity_now(max_bytes);
     }
 
-    /// Evict oldest pages/searches (with their FTS rows) until the DB file
-    /// is within `max_bytes` or nothing remains to evict.
+    /// Evict oldest pages/searches (with their FTS rows) until live bytes are
+    /// within `max_bytes` (file may remain larger in freelist pages) or nothing remains to evict.
     pub fn enforce_capacity_now(&self, max_bytes: i64) {
         if max_bytes <= 0 {
             return;
@@ -550,7 +550,15 @@ impl SearchCache {
             }
             // Page row + FTS update atomically (a crash must not leave an
             // FTS entry pointing at a missing/replaced page).
-            if let Ok(tx) = conn.transaction() {
+            let tx = match conn.transaction() {
+                Ok(tx) => tx,
+                Err(e) => {
+                    tracing::warn!("page cache transaction begin failed: {e}");
+                    return; // skip L1: nothing was written
+                }
+            };
+            {
+                let tx = tx;
                 let mut failed = false;
                 if let Err(e) = tx.execute(
                     "INSERT OR REPLACE INTO pages(canonical,url,title,text_zstd,raw_hash,fetched_at,expires_at,etag,last_modified,provider) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -579,6 +587,7 @@ impl SearchCache {
                 }
                 if let Err(e) = tx.commit() {
                     tracing::warn!("page cache transaction commit failed: {e}");
+                    return; // skip L1: DB does not have this page (LOW-1)
                 }
             }
         }

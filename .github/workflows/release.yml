@@ -7,17 +7,24 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (must already exist), e.g. v0.1.0; push a v* tag to cut a new release"
+        description: "Tag to release (must already exist), e.g. v0.1.0-rc.1; push a v* tag to cut a new release"
         required: true
         type: string
+      prerelease:
+        description: "Force prerelease flag (auto-detected from '-' in tag when false)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -27,7 +34,7 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
@@ -58,8 +65,10 @@ jobs:
           cp "$bin" "dist/searchspool-${{ steps.meta.outputs.version }}-${{ matrix.target }}-http$ext"
       - name: Smoke test (--version)
         run: ./target/${{ matrix.target }}/release/searchspool --version
+      - name: Smoke bench (executes on this arch)
+        run: ./target/${{ matrix.target }}/release/searchspool bench | grep -q "bench done"
       - name: Upload assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: dist/*
@@ -69,25 +78,50 @@ jobs:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
           path: dist
+      - name: Generate SBOM (cargo-cyclonedx, pinned)
+        run: |
+          cargo install cargo-cyclonedx --locked --version 0.5.10
+          cargo cyclonedx --format json --target all --spec-version 1.5
+          mv searchspool.cdx.json dist/sbom.cdx.json
+          python3 -m json.tool dist/sbom.cdx.json > /dev/null
+          echo "SBOM components: $(python3 -c "import json; print(len(json.load(open('dist/sbom.cdx.json'))['components']))")"
       - name: Generate SHA256SUMS
         run: |
           cd dist
-          sha256sum searchspool-* > SHA256SUMS
+          sha256sum searchspool-* sbom.cdx.json > SHA256SUMS
           cat SHA256SUMS
+      - name: Attest build provenance for checksums
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-checksums: dist/SHA256SUMS
       - name: Create release and upload assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "SearchSpool $TAG" --generate-notes
+          FLAGS=""
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            FLAGS="--prerelease --latest=false"
           fi
-          gh release upload "$TAG" dist/searchspool-* dist/SHA256SUMS --clobber
+          case "$TAG" in
+            *-*) FLAGS="--prerelease --latest=false" ;;
+          esac
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "SearchSpool $TAG" --generate-notes $FLAGS
+          fi
+          gh release upload "$TAG" dist/searchspool-* dist/SHA256SUMS dist/sbom.cdx.json --clobber

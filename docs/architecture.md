@@ -35,8 +35,9 @@ Key invariants:
   (`searxng+brave`) instead of silently blending.
 - **Budget enforcement is structural:** search output is re-rendered in a
   shrink loop until the (conservative) token estimate fits; fetch selects
-  whole blocks under budget. Prose is never hard-cut mid-block except the
-  head-truncation fallback at block boundaries.
+  whole blocks under budget. Oversize single blocks (giant code/table/prose)
+  are truncated to budget with fence closure preserved; selection is at
+  block boundaries otherwise.
 - **Errors never cached**; cache keys are BLAKE3 over length-prefixed
   canonical components (no delimiter collisions).
 - **Host-side config ≠ tool args:** `allow_private_addrs`, backend keys and

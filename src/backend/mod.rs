@@ -68,10 +68,20 @@ impl std::fmt::Display for BackendError {
 impl std::error::Error for BackendError {}
 
 pub fn map_reqwest_err(e: &reqwest::Error) -> BackendError {
+    // NEVER surface reqwest::Error's Display: it embeds the full request
+    // URL (query string, configured base URL path/query secrets). Map to
+    // closed generic kinds only (review H-1). Verified empirically:
+    // passwords are redacted by reqwest, but query strings are not.
     if e.is_timeout() {
         BackendError::Timeout
+    } else if e.is_connect() {
+        BackendError::Transport("connection failed".into())
+    } else if let Some(status) = e.status() {
+        BackendError::Transport(format!("upstream HTTP {}", status.as_u16()))
+    } else if e.is_request() {
+        BackendError::Transport("request failed".into())
     } else {
-        BackendError::Transport(e.to_string())
+        BackendError::Transport("transport error".into())
     }
 }
 

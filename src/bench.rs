@@ -59,7 +59,7 @@ fn ndcg_at_10(ranked: &[String], rel: &HashMap<String, i64>) -> f64 {
     }
 }
 
-/// Synthetic golden set: 3 queries, each with graded docs split across two
+/// Synthetic golden set: 1 case (graded docs split across two simulated backends)
 /// simulated backends with different rankings (fusion should beat either).
 fn synthetic_ndcg() -> (f64, f64, f64) {
     // (url, relevance) per query; backends A and B rank differently.

@@ -144,13 +144,14 @@ impl SearchSpoolServer {
                 None,
             ));
         }
+        check_category_mode(&p.category, &p.mode)?;
         match self
             .engine
             .batch_search(
                 &p.queries,
                 p.count,
                 Category::parse(p.category.as_deref()),
-                None,
+                p.language.as_deref(),
                 Mode::parse(p.mode.as_deref()),
                 p.token_budget,
             )

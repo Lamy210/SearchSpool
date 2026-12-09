@@ -23,10 +23,12 @@ locally (SQLite WAL + FTS5, zstd-compressed).
 - Safety: SSRF guards (validated-IP pinning, per-hop redirect revalidation),
   robots.txt policy, prompt-injection labelling, read-only tools, no telemetry
 - Transports: stdio (default), Streamable HTTP (`--features http`, loopback +
-  Host/Origin/token guards). Shared-daemon spooling is on the roadmap.
+  Host/Origin/token guards; non-loopback binds require a TLS-terminating
+  reverse proxy — the bearer token is not protected over plain HTTP).
+  Shared-daemon spooling is on the roadmap.
 
 Measured on macOS ARM64 (release build, see `docs/benchmark.md`):
-11 MB binary · ~10 MB idle RSS · local cache-search p95 < 0.01 ms ·
+11 MB binary · ~10 MB idle RSS · local cache-search p95 < 0.05 ms ·
 extraction+highlighting ≈ 97% fewer tokens than raw HTML on the bench fixture ·
 30-query cache batch in ~0.1 ms. Live search speed depends on your backend.
 
@@ -146,7 +148,7 @@ random delimiter. Details and honest residual risks: `docs/security.md`,
 
 ## Status
 
-Pre-1.0 PoC (v0.1.0). 29 automated tests pass; offline bench and MCP
+Pre-1.0 PoC (v0.1.0). 32 automated tests pass; offline bench and MCP
 stdio/HTTP smoke tests measured (see `docs/benchmark.md`). Not yet measured:
 live fast-search P95 against a real SearXNG instance, 24 h soak, golden-set
 web nDCG (roadmap P1).

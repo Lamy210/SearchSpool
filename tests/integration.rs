@@ -206,3 +206,30 @@ async fn ssrf_private_addresses_refused_by_default() {
         .unwrap_err();
     assert!(err.contains("scheme"), "err: {err}");
 }
+
+#[tokio::test]
+async fn transport_errors_do_not_leak_url_secrets() {
+    // Review H-1 regression: reqwest error Display embeds the full request
+    // URL (query string). Engine errors must be generic — no credentials,
+    // no query text, no configured-base secrets.
+    let cfg = Config {
+        searxng_urls: vec!["http://user:SECRETTOKEN@127.0.0.1:59998".into()],
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let err = engine
+        .web_search(
+            "secretquerytext",
+            Some(5),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(!err.contains("SECRETTOKEN"), "secret leaked: {err}");
+    assert!(!err.contains("secretquerytext"), "query leaked: {err}");
+    assert!(!err.contains("user:"), "userinfo leaked: {err}");
+    assert!(!err.contains("q="), "query string leaked: {err}");
+}

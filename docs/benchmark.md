@@ -29,13 +29,13 @@ $ searchspool bench
 extraction: raw_html_tokens=1866 extracted_tokens=63 query_highlights_tokens=63
   reduction_vs_raw=96.6% (extracted) 96.6% (highlights)
 cache_page_get_ms: p50=0.000 p95=0.000 (n=200)        # L1 hits, sub-µs scale
-cache_search_ms:   p50=0.002 p95=0.003 (n=200)        # L1 hits
-batch30_cache_ms=0.1 ok=30/30
+cache_search_ms:   p50=0.006 p95=0.038 (n=200)        # L1 hits (varies by run)
+batch30_cache_ms=0.4 ok=30/30
 synthetic_ndcg@10: single_backend=0.591 rrf_fused=0.691 ratio=1.169
-fts_search_ms=0.231 hits=1
+fts_search_ms=0.730 hits=1
 cache_stats: pages=1 searches=1 db_bytes=40960
 binary: 11 MB · idle RSS ~10 MB (ps, stdio, no backends) · --version 0.011 s
-tests: 25 unit + 4 integration (mock SearXNG/HTTP server) — all pass
+tests: 27 unit + 5 integration (mock SearXNG/HTTP server) — all pass
        cargo audit: clean (313 deps scanned, 2026-12-10)
        clippy -D warnings clean; cargo fmt clean
 tools/list total definitions: 2,639 chars (~660 tokens at 4 chars/token —
@@ -47,8 +47,8 @@ Notes & honesty labels:
 - The extraction fixture’s boilerplate sits outside `<article>`; real
   pages vary. 96.6% is a fixture result, not a web-wide claim.
 - Cache latencies are L1-hit dominated (in-process). Cold SQLite reads
-  are covered by the FTS single-shot (0.34 ms) and remain far under the
-  20 ms target, but a cold-cache p95 harness is P1 work.
+  are covered only by the FTS single-shot (0.23 ms, 1-page in-memory DB) —
+  a cold-cache p95 harness is P1 work; do not extrapolate the target from it.
 - Synthetic nDCG (1-case corpus) proves the fusion code path improves
   over a single adversarially-ranked list; it is **not** evidence about
   web ranking quality. The 40–60-query pooled golden set with ja/en

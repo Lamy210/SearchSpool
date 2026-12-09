@@ -76,7 +76,22 @@ pub fn default_cache_dir() -> PathBuf {
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
-            .field("searxng_urls", &self.searxng_urls)
+            .field(
+                "searxng_urls",
+                &self
+                    .searxng_urls
+                    .iter()
+                    .map(|u| match url::Url::parse(u) {
+                        Ok(mut p) => {
+                            let _ = p.set_username("");
+                            let _ = p.set_password(None);
+                            p.set_query(None);
+                            format!("{}://{}", p.scheme(), p.host_str().unwrap_or("?"))
+                        }
+                        Err(_) => "<configured>".to_string(),
+                    })
+                    .collect::<Vec<_>>(),
+            )
             .field(
                 "brave_api_key",
                 &self.brave_api_key.as_ref().map(|_| "<redacted>"),

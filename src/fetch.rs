@@ -243,7 +243,7 @@ impl Fetcher {
             .gzip(true)
             .resolve(host, addr)
             .build()
-            .map_err(|e| format!("http client: {e}"))
+            .map_err(|_| "http client build failed".to_string())
     }
 
     /// Raw fetch with all SSRF/redirect/size guards, no robots check.
@@ -296,7 +296,7 @@ impl Fetcher {
                     if e.is_timeout() {
                         "upstream timeout".to_string()
                     } else {
-                        format!("upstream request failed: {e}")
+                        "upstream request failed".to_string()
                     }
                 })?;
             let status = resp.status();
@@ -334,7 +334,7 @@ impl Fetcher {
             while let Some(chunk) = resp
                 .chunk()
                 .await
-                .map_err(|e| format!("upstream body read failed: {e}"))?
+                .map_err(|_| "upstream body read failed".to_string())?
             {
                 if body.len() + chunk.len() > max_bytes {
                     return Err("response too large (over cap)".into());

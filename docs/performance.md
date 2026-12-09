@@ -8,9 +8,9 @@ not passed.
 | Metric | Target | PoC measured (2026-12-10, macOS ARM64, release) | Status |
 |---|---|---|---|
 | Idle RSS | ≤ 80 MB | ~10 MB (`ps` on idle stdio server) | ✅ |
-| Working RSS | ≤ 256 MB | not soak-measured; structural caps: 2 MB/page decoded, L1 bounded (1024+512 entries), fetch semaphore 8 | 🟡 unverified |
+| Working RSS | ≤ 256 MB | not soak-measured; structural caps: 2 MB/page decoded, L1 weighed ~64 MiB pages + ~16 MiB searches, fetch semaphore 8 | 🟡 unverified |
 | Binary size | (lightweight) | 11 MB default features (stdio); `--features http` larger (axum/hyper stack) | ✅ info |
-| Cache-hit search P95 | ≤ 20 ms | < 0.01 ms L1 p95 (bench, n=200); FTS over cached pages 0.34 ms single-shot | ✅ (local path only) |
+| Cache-hit search P95 | ≤ 20 ms | < 0.05 ms L1 p95 (bench, n=200, run-varying); FTS over cached pages 0.73 ms single-shot (1 page, in-memory DB) | ✅ (local path only) |
 | Fast search P95 | ≤ 2 s | mock-backend only; requires live SearXNG/Brave measurement | ⚠️ unverified |
 | Default search output | ≤ 1,500 tokens | enforced structurally (estimator conservative: CJK 1 tok/char) | ✅ by construction + tests |
 | Token reduction vs raw HTML | ≥ 50% | bench fixture: extracted 96.6% fewer tokens than raw HTML; highlights same (already under budget) | ✅ fixture-specific |

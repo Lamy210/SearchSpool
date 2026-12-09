@@ -46,10 +46,13 @@ pub fn rrf_fuse(lists: &[Vec<SearchResult>], k: f64) -> Vec<Scored> {
         }
     }
     let mut v: Vec<Scored> = map.into_values().collect();
+    // Deterministic tie-break (score desc, then canonical URL asc):
+    // HashMap iteration order must never leak into ranking output.
     v.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.result.url.cmp(&b.result.url))
     });
     v
 }
@@ -211,6 +214,7 @@ pub fn dedup_near(mut scored: Vec<Scored>, max_dist: u32) -> Vec<Scored> {
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.result.url.cmp(&b.result.url))
     });
     for s in scored {
         let text = format!("{} {}", s.result.title, s.result.snippet);

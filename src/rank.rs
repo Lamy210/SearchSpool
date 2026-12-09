@@ -1,0 +1,519 @@
+use crate::model::{Category, SearchResult};
+use crate::urlutil::canonicalize;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub struct Scored {
+    pub result: SearchResult,
+    pub score: f64,
+}
+
+/// Reciprocal Rank Fusion across per-backend ranked lists.
+/// score = sum over lists of 1 / (k + rank), rank is 1-based. k=60 default
+/// (Cormack et al.). Duplicate canonical URLs merge; the longest snippet
+/// wins so merged hits keep the most informative text.
+pub fn rrf_fuse(lists: &[Vec<SearchResult>], k: f64) -> Vec<Scored> {
+    let mut map: HashMap<String, Scored> = HashMap::new();
+    for list in lists {
+        for (i, hit) in list.iter().enumerate() {
+            let key = canonicalize(&hit.url);
+            let add = 1.0 / (k + (i as f64) + 1.0);
+            match map.get_mut(&key) {
+                Some(s) => {
+                    s.score += add;
+                    if hit.snippet.len() > s.result.snippet.len() {
+                        s.result.snippet = hit.snippet.clone();
+                    }
+                    if s.result.title.is_empty() {
+                        s.result.title = hit.title.clone();
+                    }
+                    if !s.result.source.contains(&hit.source) {
+                        s.result.source = format!("{}+{}", s.result.source, hit.source);
+                    }
+                }
+                None => {
+                    let mut h = hit.clone();
+                    h.url = key.clone();
+                    map.insert(
+                        key,
+                        Scored {
+                            result: h,
+                            score: add,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    let mut v: Vec<Scored> = map.into_values().collect();
+    v.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    v
+}
+
+/// Small deterministic authority boost for well-known technical sources.
+/// Multiplicative factor; applied after RRF so cross-backend agreement
+/// still dominates.
+pub fn authority_boost(domain: &str, category: Category) -> f64 {
+    let d = domain.to_ascii_lowercase();
+    let known_dev = [
+        "github.com",
+        "docs.rs",
+        "developer.mozilla.org",
+        "learn.microsoft.com",
+        "docs.python.org",
+        "doc.rust-lang.org",
+        "developer.android.com",
+        "kubernetes.io",
+        "go.dev",
+        "nodejs.org",
+        "crates.io",
+        "pypi.org",
+        "npmjs.com",
+        "arxiv.org",
+        "www.rfc-editor.org",
+        "en.wikipedia.org",
+        "ja.wikipedia.org",
+        "wikipedia.org",
+    ];
+    let mut b = 1.0;
+    if known_dev
+        .iter()
+        .any(|k| d == *k || d.ends_with(&format!(".{k}")))
+    {
+        b *= 1.15;
+    }
+    if d.starts_with("docs.") || d.contains(".docs.") {
+        b *= 1.10;
+    }
+    match category {
+        Category::Github if d == "github.com" || d.ends_with(".github.com") => b *= 1.35,
+        Category::Docs if b > 1.0 => b *= 1.20,
+        Category::Papers if d.contains("arxiv") || d.ends_with(".edu") || d.ends_with(".ac.jp") => {
+            b *= 1.35
+        }
+        Category::Packages
+            if ["crates.io", "pypi.org", "npmjs.com", "pkg.go.dev"]
+                .iter()
+                .any(|k| d == *k || d.ends_with(&format!(".{k}"))) =>
+        {
+            b *= 1.35
+        }
+        _ => {}
+    }
+    if d.ends_with(".gov") || d.ends_with(".go.jp") {
+        b *= 1.10;
+    }
+    b
+}
+
+/// FNV-1a 64-bit, deterministic across runs/platforms (unlike DefaultHasher).
+pub fn fnv1a(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// Tokens for SimHash: word tokens plus CJK char bigrams (no tokenizer dep).
+pub fn sim_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let is_cjk = |c: char| {
+        ('\u{4e00}'..='\u{9fff}').contains(&c)
+            || ('\u{3040}'..='\u{30ff}').contains(&c)
+            || ('\u{ac00}'..='\u{d7af}').contains(&c)
+    };
+    let mut prev_cjk: Option<char> = None;
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            if is_cjk(c) {
+                if let Some(p) = prev_cjk {
+                    out.push(format!("{p}{c}"));
+                }
+                prev_cjk = Some(c);
+                word.push(c);
+            } else {
+                prev_cjk = None;
+                word.push(c.to_ascii_lowercase());
+            }
+        } else {
+            if word.len() >= 3 {
+                out.push(std::mem::take(&mut word));
+            } else {
+                word.clear();
+            }
+            prev_cjk = None;
+        }
+    }
+    if word.len() >= 3 {
+        out.push(word);
+    }
+    out
+}
+
+pub fn simhash(text: &str) -> u64 {
+    let mut v = [0i32; 64];
+    for tok in sim_tokens(text) {
+        let h = fnv1a(&tok);
+        for (i, bit) in v.iter_mut().enumerate() {
+            if (h >> i) & 1 == 1 {
+                *bit += 1;
+            } else {
+                *bit -= 1;
+            }
+        }
+    }
+    let mut out: u64 = 0;
+    for (i, bit) in v.iter().enumerate() {
+        if *bit >= 0 {
+            out |= 1u64 << i;
+        }
+    }
+    out
+}
+
+pub fn hamming(a: u64, b: u64) -> u32 {
+    (a ^ b).count_ones()
+}
+
+fn shingle_set(text: &str) -> std::collections::HashSet<String> {
+    sim_tokens(text).into_iter().collect()
+}
+
+pub fn jaccard(
+    a: &std::collections::HashSet<String>,
+    b: &std::collections::HashSet<String>,
+) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        // No tokens: similarity unknown — do NOT treat as duplicates
+        // (empty texts hash identically and would false-drop).
+        return 0.0;
+    }
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count() as f64;
+    let union = a.union(b).count() as f64;
+    inter / union
+}
+
+/// Greedy near-duplicate removal: SimHash Hamming <= max_dist is only a
+/// *candidate*; the hit is dropped only if token Jaccard >= 0.8 confirms it.
+pub fn dedup_near(mut scored: Vec<Scored>, max_dist: u32) -> Vec<Scored> {
+    let mut kept: Vec<(u64, std::collections::HashSet<String>, Scored)> = Vec::new();
+    scored.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for s in scored {
+        let text = format!("{} {}", s.result.title, s.result.snippet);
+        let h = simhash(&text);
+        let shingles = shingle_set(&text);
+        let is_dup = kept
+            .iter()
+            .any(|(kh, ks, _)| hamming(*kh, h) <= max_dist && jaccard(ks, &shingles) >= 0.8);
+        if is_dup {
+            continue;
+        }
+        kept.push((h, shingles, s));
+    }
+    kept.into_iter().map(|(_, _, s)| s).collect()
+}
+
+/// MMR selection (Carbonell & Goldstein 1998): greedily pick the hit that
+/// maximizes lambda*relevance - (1-lambda)*max similarity to already-picked
+/// hits. Relevance is min-max normalized fused score; similarity is token
+/// Jaccard. lambda=1.0 degenerates to pure relevance order.
+pub fn mmr_select(scored: Vec<Scored>, lambda: f64, limit: usize) -> Vec<Scored> {
+    if scored.is_empty() || limit == 0 {
+        return vec![];
+    }
+    let max_score = scored
+        .iter()
+        .map(|s| s.score)
+        .fold(0.0f64, f64::max)
+        .max(f64::EPSILON);
+    let mut pool: Vec<(Scored, std::collections::HashSet<String>)> = scored
+        .into_iter()
+        .map(|s| {
+            let sh = shingle_set(&format!("{} {}", s.result.title, s.result.snippet));
+            (s, sh)
+        })
+        .collect();
+    let mut picked: Vec<Scored> = Vec::new();
+    let mut picked_shingles: Vec<std::collections::HashSet<String>> = Vec::new();
+    while !pool.is_empty() && picked.len() < limit {
+        let mut best_idx = 0usize;
+        let mut best_val = f64::NEG_INFINITY;
+        for (i, (cand, sh)) in pool.iter().enumerate() {
+            let rel = cand.score / max_score;
+            let sim = picked_shingles
+                .iter()
+                .map(|p| jaccard(p, sh))
+                .fold(0.0f64, f64::max);
+            let v = lambda * rel - (1.0 - lambda) * sim;
+            if v > best_val {
+                best_val = v;
+                best_idx = i;
+            }
+        }
+        let (s, sh) = pool.remove(best_idx);
+        picked_shingles.push(sh);
+        picked.push(s);
+    }
+    picked
+}
+
+/// Extract a version like `1.75`, `v2.0.1`, `1.2.x` from a query, if any.
+pub fn query_version(query: &str) -> Option<String> {
+    for tok in query.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == 'x')) {
+        let t = tok.trim_start_matches(['v', 'V']);
+        let parts: Vec<&str> = t.split('.').collect();
+        if parts.len() >= 2
+            && parts.len() <= 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == 'x'))
+            && parts[0].chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(t.to_string());
+        }
+    }
+    None
+}
+
+fn version_factor(query: &str, title: &str, url: &str) -> f64 {
+    let Some(v) = query_version(query) else {
+        return 1.0;
+    };
+    let hay = format!("{title} {url}").to_lowercase();
+    if hay.contains(&v) {
+        1.25
+    } else {
+        // A different explicit version in title/url while query pins one: penalize.
+        let major = v.split('.').next().unwrap_or("");
+        let has_other = hay
+            .split(|c: char| !(c.is_alphanumeric() || c == '.'))
+            .any(|t| {
+                let t = t.trim_start_matches('v');
+                let ps: Vec<&str> = t.split('.').collect();
+                ps.len() >= 2
+                    && ps[0].chars().all(|c| c.is_ascii_digit())
+                    && !ps[0].is_empty()
+                    && ps[0] != major
+            });
+        if has_other {
+            0.80
+        } else {
+            1.0
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum ScriptLang {
+    Ja,
+    En,
+    Other,
+    Unknown,
+}
+
+pub fn script_lang(text: &str) -> ScriptLang {
+    let mut kana = 0usize;
+    let mut han = 0usize;
+    let mut latin = 0usize;
+    let mut hangul = 0usize;
+    let mut total = 0usize;
+    for c in text.chars() {
+        if !c.is_alphabetic() {
+            continue;
+        }
+        total += 1;
+        if ('\u{3040}'..='\u{30ff}').contains(&c) {
+            kana += 1;
+        } else if ('\u{4e00}'..='\u{9fff}').contains(&c) {
+            han += 1;
+        } else if ('\u{ac00}'..='\u{d7af}').contains(&c) {
+            hangul += 1;
+        } else if c.is_ascii_alphabetic() {
+            latin += 1;
+        }
+    }
+    if total < 4 {
+        return ScriptLang::Unknown;
+    }
+    if kana > 0 {
+        ScriptLang::Ja
+    } else if hangul > total / 2 {
+        ScriptLang::Other
+    } else if latin > total / 2 {
+        ScriptLang::En
+    } else if han > 0 {
+        ScriptLang::Ja // Han-only is ambiguous ja/zh; treat neutrally via caller
+    } else {
+        ScriptLang::Unknown
+    }
+}
+
+fn language_factor(query: &str, title: &str, snippet: &str) -> f64 {
+    let q = script_lang(query);
+    if q == ScriptLang::Unknown {
+        return 1.0;
+    }
+    let d = script_lang(&format!("{title} {snippet}"));
+    if d == ScriptLang::Unknown {
+        return 1.0;
+    }
+    if q == d {
+        1.15
+    } else if q == ScriptLang::Ja || d == ScriptLang::Ja {
+        // Cross-language technical queries often legitimately want the other
+        // language's official docs: keep the penalty tiny.
+        0.95
+    } else {
+        0.85
+    }
+}
+
+/// Cap results per domain early in the list (first pass), then fill with the
+/// remaining hits in score order. Simple diversitypressure without MMR's
+/// embedding cost.
+pub fn cap_per_domain(scored: Vec<Scored>, cap: usize) -> Vec<Scored> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut first = Vec::new();
+    let mut rest = Vec::new();
+    for s in scored {
+        let d = s.result.domain();
+        let c = counts.entry(d).or_insert(0);
+        if *c < cap {
+            *c += 1;
+            first.push(s);
+        } else {
+            rest.push(s);
+        }
+    }
+    // Interleave rest after the first pass only if first is a prefix-ish set:
+    // append rest at the end, preserving their relative order.
+    first.extend(rest);
+    first
+}
+
+/// Full ranking pipeline used by the engine:
+/// RRF (k=60) -> capped signal multipliers (authority / version / language)
+/// -> SimHash+Jaccard dedup -> MMR (lambda=0.7) over the top candidates
+/// -> per-domain cap safety net.
+pub fn rank_results(lists: &[Vec<SearchResult>], category: Category) -> Vec<SearchResult> {
+    rank_results_for_query(lists, category, "")
+}
+
+pub fn rank_results_for_query(
+    lists: &[Vec<SearchResult>],
+    category: Category,
+    query: &str,
+) -> Vec<SearchResult> {
+    let mut fused = rrf_fuse(lists, 60.0);
+    for s in &mut fused {
+        s.score *= authority_boost(&s.result.domain(), category);
+        s.score *= version_factor(query, &s.result.title, &s.result.url);
+        s.score *= language_factor(query, &s.result.title, &s.result.snippet);
+    }
+    let deduped = dedup_near(fused, 3);
+    let (head, tail) = if deduped.len() > 30 {
+        deduped.split_at(30)
+    } else {
+        (&deduped[..], &[][..])
+    };
+    let mut selected = mmr_select(head.to_vec(), 0.7, 30);
+    selected.extend(tail.iter().cloned());
+    let capped = cap_per_domain(selected, 3);
+    capped.into_iter().map(|s| s.result).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn hit(url: &str, title: &str, snippet: &str, src: &str) -> SearchResult {
+        SearchResult::new(url, title, snippet, src)
+    }
+    #[test]
+    fn rrf_rewards_agreement() {
+        let a = vec![
+            hit("https://a.example/1", "A1", "one", "x"),
+            hit("https://b.example/2", "B2", "two", "x"),
+        ];
+        let b = vec![
+            hit(
+                "https://B.example/2?utm_source=z",
+                "B2",
+                "two longer snippet",
+                "y",
+            ),
+            hit("https://c.example/3", "C3", "three", "y"),
+        ];
+        let out = rrf_fuse(&[a, b], 60.0);
+        assert_eq!(out.len(), 3);
+        assert!(
+            out[0].result.url.contains("b.example"),
+            "agreed hit first: {:?}",
+            out[0].result.url
+        );
+        assert_eq!(out[0].result.snippet, "two longer snippet");
+    }
+    #[test]
+    fn simhash_close_texts_small_distance() {
+        let h1 = simhash("rust async networking with tokio runtime performance guide");
+        let h2 = simhash("rust async networking with tokio runtime performance guide");
+        assert_eq!(h1, h2);
+        let h3 = simhash("cooking recipes italian pasta tomato basil dinner");
+        assert!(hamming(h1, h3) > 3);
+    }
+    #[test]
+    fn dedup_drops_near_duplicates() {
+        let s = vec![
+            Scored {
+                result: hit(
+                    "https://a.example/1",
+                    "Rust async guide",
+                    "rust async networking with tokio runtime performance guide",
+                    "x",
+                ),
+                score: 2.0,
+            },
+            Scored {
+                result: hit(
+                    "https://b.example/2",
+                    "Rust async guide",
+                    "rust async networking with tokio runtime performance guide",
+                    "x",
+                ),
+                score: 1.0,
+            },
+            Scored {
+                result: hit(
+                    "https://c.example/3",
+                    "Pasta recipe",
+                    "cooking italian pasta tomato basil sauce dinner",
+                    "x",
+                ),
+                score: 0.5,
+            },
+        ];
+        let out = dedup_near(s, 3);
+        assert_eq!(out.len(), 2);
+    }
+    #[test]
+    fn boost_github_for_github_category() {
+        assert!(
+            authority_boost("github.com", Category::Github)
+                > authority_boost("github.com", Category::General)
+        );
+        assert!(authority_boost("docs.rs", Category::General) > 1.0);
+    }
+}

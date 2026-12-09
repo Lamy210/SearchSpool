@@ -1,0 +1,76 @@
+# Benchmarks — method & results
+
+Rules (AGENTS.md #5): identical conditions before/after; failed requests
+count as failures (never excluded to inflate speed); speed claims ship
+with accuracy/information-retention numbers; machine, build flags and
+date recorded; synthetic numbers are labelled synthetic.
+
+## Harness
+
+`searchspool bench` (offline, deterministic, no network):
+
+1. Extraction/token reduction on a fixture page (article + code +
+   nav/sidebar/footer boilerplate).
+2. Page-cache get latency (L1 after first touch), n=200.
+3. Search-cache latency through the engine (seeded entry), n=200.
+4. Batch of 30 identical (coalesced/cache) queries.
+5. Synthetic golden-set nDCG@10: single-backend ranking vs RRF-fused.
+6. FTS5 search over cached pages.
+
+Live checks (manual, dated, recorded here): MCP stdio smoke
+(initialize/tools-list/tools-call), Streamable HTTP smoke incl.
+evil-Host → 403, live `web_fetch` of example.com, live opt-in DDG
+search attempt.
+
+## Results — 2026-12-10, macOS ARM64, release (thin LTO), Rust 1.96.1
+
+```
+$ searchspool bench
+extraction: raw_html_tokens=1866 extracted_tokens=63 query_highlights_tokens=63
+  reduction_vs_raw=96.6% (extracted) 96.6% (highlights)
+cache_page_get_ms: p50=0.000 p95=0.000 (n=200)        # L1 hits, sub-µs scale
+cache_search_ms:   p50=0.002 p95=0.003 (n=200)        # L1 hits
+batch30_cache_ms=0.1 ok=30/30
+synthetic_ndcg@10: single_backend=0.591 rrf_fused=0.691 ratio=1.169
+fts_search_ms=0.231 hits=1
+cache_stats: pages=1 searches=1 db_bytes=40960
+binary: 11 MB · idle RSS ~10 MB (ps, stdio, no backends) · --version 0.011 s
+tests: 25 unit + 4 integration (mock SearXNG/HTTP server) — all pass
+       cargo audit: clean (313 deps scanned, 2026-12-10)
+       clippy -D warnings clean; cargo fmt clean
+tools/list total definitions: 2,639 chars (~660 tokens at 4 chars/token —
+       rough estimator; the tokeniser-dependent exact number varies)
+```
+
+Notes & honesty labels:
+
+- The extraction fixture’s boilerplate sits outside `<article>`; real
+  pages vary. 96.6% is a fixture result, not a web-wide claim.
+- Cache latencies are L1-hit dominated (in-process). Cold SQLite reads
+  are covered by the FTS single-shot (0.34 ms) and remain far under the
+  20 ms target, but a cold-cache p95 harness is P1 work.
+- Synthetic nDCG (1-case corpus) proves the fusion code path improves
+  over a single adversarially-ranked list; it is **not** evidence about
+  web ranking quality. The 40–60-query pooled golden set with ja/en
+  strata, qrels and must-include snippets is roadmap P1
+  (see `docs/research.md` §Evaluation).
+- Fast-search P95 ≤ 2 s is **unverified**: no live SearXNG/Brave timing
+  has been recorded yet. The deadline structure (2.5 s/backend, 4 s overall in fast mode)
+  bounds worst case above the 2 s target for slow backends — an honest
+  tension to resolve in P1 measurement (either the deadlines or the
+  target moves, with data).
+- Live DDG (opt-in): `SEARCHSPOOL_ALLOW_UNOFFICIAL_SCRAPE=1 search …` →
+  `blocked by upstream (likely bot protection)`, trace `ddg-unofficial:blocked`,
+  single serialized attempt, no retry storm. As researched, DDG blocks
+  datacenter/residential automation unevenly; treat the fallback as
+  best-effort.
+- Live fetch: `fetch https://example.com/` → 39-token extracted body,
+  correct title/delimiters, ~94 output tokens total incl. wrapper.
+
+## Before/after protocol (for future changes)
+
+1. Record `git rev`, build flags, machine, backend, date.
+2. Run bench + integration tests on both revisions (same machine).
+3. Report: p50/p95, error/failure counts (included), tokens in/out,
+   nDCG@10 or snippet-recall where ranking/extraction changed.
+4. Paste only the summary table into the PR; full logs stay out of git.

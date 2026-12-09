@@ -1,0 +1,158 @@
+# Research (2026-12-10)
+
+Four parallel research lanes (search backends · MCP/Rust ecosystem ·
+ranking/extraction · competitors/security), web sources checked
+2026-12-10. Claims marked ⚠ were not confirmed against a primary source
+and must not be quoted as facts. Upstream benchmark numbers are *upstream*
+numbers on *their* corpora; per `AGENTS.md` rule 5 we re-measure on our
+own corpus before claiming them locally.
+
+## Search backends
+
+**Bottom line:** no investigated backend is simultaneously no-key +
+no-Docker + contractually clean + reliable in 2026. Clean options need a
+user-operated SearXNG or an API key; the only zero-config single-binary
+option is unofficial DuckDuckGo HTML scraping — ToS-grey and intermittently
+blocked. Hence a pluggable `Backend` trait with an explicit chain
+(SearXNG → Brave → opt-in DDG), never a bundled public instance.
+
+| Backend | Auth / cost | Output & limits | Licence / terms | Fit |
+|---|---|---|---|---|
+| SearXNG (user’s instance, `format=json`) | no key/fee; you run it (Docker image 271 MB measured in docs; native install exists) | JSON `{results[{url,title,content,engine,score,publishedDate}]}`. JSON **off by default** → 403 when requested; many public instances disable it | server AGPL-3.0 (~40k★); HTTP client copies no code; upstream engine ToS risk sits with the operator | best no-key backend **if** user runs it with JSON on. Never default to guessed public instances; never HTML-fallback around a deliberate JSON-disable |
+| DuckDuckGo `lite`/`html` HTML (what ddgs does) | no key; single binary possible | `{title,url,snippet}`; poor-moderate IP-dependent reliability: 202 empty, 403, CAPTCHA. `ddgs` (MIT, renamed from duckduckgo-search 2025) is now a multi-engine scraper with “educational purposes only” disclaimer | DDG ToS requires “authorized” use, bans disruption; no explicit word “scraping” in fetched text; secondary sources read it as prohibiting automated use | only true zero-config option; **opt-in/experimental only**, serialized, stop-on-block. Our live test 2026-12-10: blocked ([benchmark](benchmark.md)) |
+| Brave Search API | prepaid $5/1,000 req, $5 free credit/mo, 50 qps, card required (pricing page) | contractual JSON web/news/… + LLM-context endpoint | proprietary API; official MCP wrapper MIT | best legitimate optional backend; in PoC |
+| Mojeek API | £2/1,000 (Startup, 5 qps, ≤10 results), card for test credit | own index, JSON | **Startup tier allows only 1-hour result caching** | optional P1; cache-TTL must respect tier |
+| Bing Web Search API | **retired 2025-08-11**, no new signup (Microsoft Lifecycle) | — | replacement “Grounding with Bing” pricing ⚠ secondary-only | excluded |
+| Tavily | 1,000 free credits/mo no card; basic search 1 credit, PAYG $0.008 | JSON search (+extract/map/crawl), credit by depth | proprietary API; MIT MCP wrapper | optional P1 backend |
+| Exa | $10 credits/mo no card; Lite $4/1k, Auto $7/1k (≤10 results) | JSON, own index, highlights | proprietary; MIT MCP. Anonymous hosted MCP limits ⚠ unverified | optional P1 |
+| OpenSERP | self-host, no key (Go binary/Docker), cloud PAYG | browser-rendered multi-engine JSON | MIT (~1.7k★) + Chromium sidecar | heavy (Chromium); excluded from PoC |
+
+Existing OSS search MCPs (GitHub snapshots Dec 2026): official
+tavily-mcp (~2.5k★ MIT), exa-mcp (~5.3k), brave-search-mcp (~1.6k,
+v2 removed base64 images explicitly to save context), firecrawl-mcp
+(~8.0k, 34 tools; keyless hosted tier exists, limits ⚠). Community:
+mcp-searxng (~1.4k, SearXNG + cache/failover/proxy — closest competitor;
+its HTML-fallback-around-JSON-disable is a deliberate choice we reject),
+duckduckgo-mcp-server (~1.6k Python; documents DDG TLS-fingerprint
+blocking plain httpx and resorts to curl_cffi impersonation — fragile,
+we do not copy this), ddgs `mcp`, openserp+mcp, mcp-omnisearch
+(multi-provider, native formats, no cache/dedup layer).
+
+**Legal framing (not legal advice):** three layers must not be conflated —
+software licence (SearXNG AGPL vs MIT wrappers), upstream API terms
+(e.g. Mojeek cache restriction), and unauthorized-access/scraping exposure
+(jurisdiction-specific, unsettled; “public data” ≠ “authorized”). Our
+mitigations reduce but do not eliminate risk: conservative serialized
+rate, aggressive caching, honour 202/403/429 with stop, no CAPTCHA
+solving, no fingerprint impersonation, no proxy rotation.
+
+## MCP framework & Rust ecosystem
+
+- **rmcp 3.13.0** (official Rust SDK, Apache-2.0 since Jan 2026, MSRV 1.88):
+  transports via features (`transport-io`, `transport-streamable-http-server`);
+  `#[tool_router]`/`#[tool_handler]` macros, schemars-derived schemas;
+  weekly-minor churn → pin exact versions, expect churn. Spec 2026-07-28
+  support was described as “beta” at launch while the SDK index lists
+  Rust Tier 1 — conflict flagged; we conformance-test via smoke tests,
+  not claims. Legacy HTTP+SSE: not present as a server transport in 3.x
+  (inferred from feature list ⚠) and deprecated by spec — not built.
+  Build feature-minimal and **without default `chrono`** per upstream’s
+  own RUSTSEC-2026-0543 note (we did: `default-features=false`).
+- **reqwest 0.13.5** (rustls, http2, one shared pooled client) chosen over
+  ureq (blocking-only; no HTTP/2 found ⚠) and raw hyper (connector wiring).
+- **dom_smoothie 0.20** (MIT, actively maintained, Readability.js port):
+  ScrapingHub bench F1 0.865 (P 0.785/R 0.963) vs `rs_trafilatura` 0.970,
+  Python trafilatura 0.958, readability.js 0.947 — Trafilatura-family ≥
+  Readability-family on precision/F1 upstream; `rust-trafilatura` 2.2.9
+  needs Rust 1.98.1 (conflicts with rmcp’s 1.88 floor) and has a tiny
+  community (2★). PoC ships dom_smoothie behind our cascade; A/B a
+  Trafilatura port on our own corpus in P1. The abandoned `readability`
+  crate (unmaintained since 2023) is avoided.
+- **Full text:** SQLite FTS5 via rusqlite bundled (WAL; one store for
+  cache+index) vs Tantivy 0.27 (BM25, but 0.x churn, ~449K SLoC dep tree,
+  binary/compile cost unmeasured ⚠). Japanese: `unicode61` makes unspaced
+  clauses single tokens (bad); `trigram` substring tokenisation is the
+  PoC choice. Lindera morphological tokenisation is the known fix
+  (JQaRA: words-alone nDCG@10 0.4848 vs 0.458 naive-BM25 baseline), but
+  embedded UniDic ≈1.3 GB / IPADIC-NEologd ≈700 MB are disqualifying;
+  IPADIC embedded size ⚠ unverified — P1 experiment = pre-tokenise at
+  index time / external dictionary, gated on measured ja nDCG + size.
+- **Cache/compression:** moka 0.12 (TinyLFU, sync; upstream itself warns
+  it can be overkill for tiny processes — we use it only as L1 with
+  SQLite L2), zstd level 3 for bodies, BLAKE3 for content/cache keys
+  (xxh3 not surveyed ⚠).
+- Rust vs Go: Go is a credible fallback (official SDK, equal extraction
+  F1 in shared bench, ~11 ms/page vs Rust ~6.6 ms — irrelevant next to
+  network seconds). Rust’s edges for us: Lindera path for Japanese and
+  no-GC RSS ceiling. TS/Python lose on runtime/RSS/distribution for a
+  local-first single binary despite SDK popularity. Third-party MCP
+  throughput benches (Rust 4,845 RPS vs Go 3,616 vs Node 423 vs Python
+  259, old versions, synthetic ⚠) are directional only.
+
+## Ranking, dedup, extraction, token budgets
+
+- **RRF** (Cormack et al. 2009): `1/(k+rank)`, k=60 TREC-tuned default;
+  sweep {10,60,100} on our golden set (P1). BM25 defaults k1=1.2, b=0.75
+  (Elastic/Wikipedia consensus ranges: k1 0.5–2.0, b 0.3–0.9).
+- **MMR** (Carbonell & Goldstein 1998): λ≈0.7 focused / 0.3 exploratory
+  starting points; paper evidence is thin (5-user pilot) ⚠ — treat as
+  sweep parameters. We apply MMR after dedup over top-30.
+- **Near-dedup:** canonical URL → SimHash 64-bit Hamming ≤3 *candidate*
+  (Manku et al. 2007, 8B pages) → confirm with Jaccard ≥0.80 before
+  dropping. MinHash/LSH reserved for corpus scale (P2).
+- **Signals (PoC priors, logged, capped):** authority patterns (docs.*,
+  known dev domains), version match ×1.25 / wrong-major ×0.80, language
+  match ×1.15 (small cross-language penalty 0.95 — ja queries often
+  legitimately want en official docs). Undated docs are never penalised
+  for unknown recency.
+- **Extraction:** Trafilatura cascade (clean → rules → compare-vs-
+  Readability → jusText-lite → JSON-LD rescue) is the behavioural model
+  for our cascade; Defuddle (JS, no independent F1 found ⚠) contributes
+  code-standardisation ideas only. Benchmarks conflict across corpora
+  (Trafilatura self-bench F1 0.926 vs Readability 0.853, 2026-10-02;
+  Bevendorff 2023 combined: Trafilatura 0.883, Readability 0.861 best
+  median; WCXB 2026: article 0.924/0.871, docs 0.888/0.883, forums ≤0.79).
+  **Japanese is unverified for every extractor** (Trafilatura’s own test
+  languages exclude ja; Readability scoring is English-comma-biased;
+  multilingual-2025 macro: Readability 0.838 > Trafilatura 0.77, Chinese
+  hardest) — our golden set must stratify ja separately.
+- **Token reduction:** Exa Highlights / Tavily Extract (~800-char chunks,
+  1–5/source) / Context7 (tokens+offset paging) are the documented
+  shapes; vendor magnitude claims (16×, 95%…) are self-evaluated,
+  unreplicated ⚠ — we measure locally (raw HTML → extracted → highlights
+  tokens + nDCG on frozen snapshots, failures counted). Structural
+  chunking (headings/sections, never split code/tables) beats semantic
+  chunking in cited studies (no consistent gain ⚠ secondary summaries).
+
+## Competitors (positioning)
+
+Hosted APIs compete on index quality/semantic ranking/anti-bot
+extraction, then meter a free tier: Tavily (1k credits/mo free, $0.008
+PAYG), Exa ($10/mo, highlights-first, lean 2-tool MCP template),
+Firecrawl (1k free credits; 34-tool surface; crawl warns about token
+overflow), Brave ($5/1k, token-budgeted LLM-context endpoint, removed
+base64 images to save context), Context7 (versioned library docs;
+private backend despite MIT server), Perplexity/You.com (sell answers;
+You.com free MCP 100 queries/day). Table stakes we match: lean
+search+fetch surface, server `instructions`, token budgets, pinned
+installs, Host/Origin guards on HTTP. We do not chase: proprietary
+index quality, JS rendering, crawl/map/agent/answers, docs indexes.
+
+## Security (summary; full model in docs/security.md)
+
+Threats: SSRF to private/metadata addresses (incl. encoding tricks —
+validate resolved IPs, never string-match), DNS-rebinding TOCTOU
+(connect only to validated addresses, keep hostname for SNI/certs;
+pinning void through proxies — we disable proxies), redirect-chain
+SSRF (mcp-server-fetch GHSA cluster Oct–Nov 2026 proves per-hop
+revalidation is where implementations fail), robots.txt as policy-not-
+security (if claimed, bypasses become bugs against the documented
+boundary), indirect prompt injection (labelling is probabilistic;
+enforceable controls are read-only tools + client-side approvals),
+cache poisoning (hashed length-prefixed keys, errors uncached),
+DoS (decoded-byte caps count post-decompression; total+connect+read
+timeouts; gzip-only in PoC), secret leakage (env-only keys, generic
+errors), dependency vulns (`cargo audit`, pinned lockfile), supply
+chain (no floating `@latest`, SHA256SUMS, CI-built releases), HTTP
+rebinding against the daemon itself (Host/Origin/token), privacy
+(queries leave the machine unless backend is self-hosted).

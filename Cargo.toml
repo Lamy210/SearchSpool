@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Fast, light, local-first Web search MCP server (Rust)"
 license = "MIT OR Apache-2.0"
-rust-version = "1.88"
+rust-version = "1.89"
 homepage = "https://github.com/Lamy210/SearchSpool"
 repository = "https://github.com/Lamy210/SearchSpool"
 

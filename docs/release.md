@@ -3,7 +3,7 @@
 ## Cutting a release
 
 1. Bump `version` in `Cargo.toml` (and nothing else version-shaped).
-2. Ensure CI is green on `main` (fmt/clippy/test/audit, MSRV 1.88,
+2. Ensure CI is green on `main` (fmt/clippy/test/audit, MSRV 1.89,
    release builds for macOS ARM64 + Linux x86_64 with bench smoke).
 3. Tag and push:
    ```sh

@@ -40,16 +40,16 @@ jobs:
         run: cargo audit --deny warnings
 
   msrv:
-    name: MSRV (1.88)
+    name: MSRV (1.89)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.88
+      - uses: dtolnay/rust-toolchain@1.89
       - name: Assert declared rust-version matches the job
         run: |
           v=$(cargo metadata --format-version=1 --no-deps | python3 -c "import sys,json; d=json.load(sys.stdin); print([p['rust_version'] for p in d['packages'] if p['name']=='searchspool'][0])")
           echo "declared rust-version=$v"
-          test "$v" = "1.88"
+          test "$v" = "1.89"
       - name: Check at MSRV (locked)
         run: cargo check --locked --workspace --all-targets
 

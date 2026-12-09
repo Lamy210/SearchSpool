@@ -45,7 +45,7 @@ cargo build --release --features http   # + Streamable HTTP daemon mode
 cp target/release/searchspool ~/.local/bin/
 ```
 
-Requires Rust ≥ 1.88 (pinned deps: rmcp 3.13, reqwest 0.13 rustls).
+Requires Rust ≥ 1.89 (MSRV set by rusqlite/uuid; rmcp needs ≥1.88) (pinned deps: rmcp 3.13, reqwest 0.13 rustls).
 
 ## Configure a backend (pick one — or several)
 

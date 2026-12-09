@@ -29,8 +29,8 @@ the first-party successor to attest-build-provenance).
 - **Prerelease**: tag containing `-` (or the dispatch input) →
   `--prerelease --latest=false` via `gh` CLI (no third-party release
   action holding write tokens).
-- **MSRV gate**: dedicated CI job on toolchain 1.88 asserting declared
-  `rust-version == 1.88` and `cargo check --locked --all-targets`.
+- **MSRV gate**: dedicated CI job on toolchain 1.89 asserting declared
+  `rust-version == 1.89` (1.89 because rusqlite 0.43/uuid 1.29 declare it; verified against the lockfile) and `cargo check --locked --all-targets`.
 
 ## Consequences
 

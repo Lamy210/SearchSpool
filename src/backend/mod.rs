@@ -1,7 +1,6 @@
 pub mod brave;
 pub mod crates;
 pub mod ddg;
-pub mod hex;
 pub mod github;
 pub mod hex;
 pub mod npm;

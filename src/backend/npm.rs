@@ -45,7 +45,12 @@ impl SearchBackend for NpmBackend {
     fn name(&self) -> &str {
         "npm-api"
     }
-    fn search<'a>(&'a self, query: &'a str, count: usize, _lang: &'a str) -> BoxFut<'a, Result<Vec<SearchResult>, BackendError>> {
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        count: usize,
+        _lang: &'a str,
+    ) -> BoxFut<'a, Result<Vec<SearchResult>, BackendError>> {
         Box::pin(async move {
             let size = count.clamp(1, 250).to_string();
             let resp = self
@@ -54,7 +59,11 @@ impl SearchBackend for NpmBackend {
                 .query(&[("text", query), ("size", &size)])
                 .header(
                     reqwest::header::USER_AGENT,
-                    concat!("SearchSpool/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Lamy210/SearchSpool)"),
+                    concat!(
+                        "SearchSpool/",
+                        env!("CARGO_PKG_VERSION"),
+                        " (+https://github.com/Lamy210/SearchSpool)"
+                    ),
                 )
                 .send()
                 .await
@@ -62,14 +71,16 @@ impl SearchBackend for NpmBackend {
             let status = resp.status();
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let ra = super::retry_after_header(&resp);
-                return Err(BackendError::RateLimited { retry_after_secs: ra.and_then(|v| v.trim().parse().ok()) });
+                return Err(BackendError::RateLimited {
+                    retry_after_secs: ra.and_then(|v| v.trim().parse().ok()),
+                });
             }
             if !status.is_success() {
                 return Err(super::status_error(status, None));
             }
             let bytes = super::read_capped(resp, 1_000_000).await?;
-            let parsed: NpmSearchResponse =
-                serde_json::from_slice(&bytes).map_err(|e| BackendError::Parse(format!("npm json: {e}")))?;
+            let parsed: NpmSearchResponse = serde_json::from_slice(&bytes)
+                .map_err(|e| BackendError::Parse(format!("npm json: {e}")))?;
             let mut out: Vec<SearchResult> = parsed
                 .objects
                 .into_iter()

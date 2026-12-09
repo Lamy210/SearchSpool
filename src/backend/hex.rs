@@ -39,7 +39,12 @@ impl SearchBackend for HexBackend {
     fn name(&self) -> &str {
         "hex-api"
     }
-    fn search<'a>(&'a self, query: &'a str, count: usize, _lang: &'a str) -> BoxFut<'a, Result<Vec<SearchResult>, BackendError>> {
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        count: usize,
+        _lang: &'a str,
+    ) -> BoxFut<'a, Result<Vec<SearchResult>, BackendError>> {
         Box::pin(async move {
             let resp = self
                 .client
@@ -47,7 +52,11 @@ impl SearchBackend for HexBackend {
                 .query(&[("search", query)])
                 .header(
                     reqwest::header::USER_AGENT,
-                    concat!("SearchSpool/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Lamy210/SearchSpool)"),
+                    concat!(
+                        "SearchSpool/",
+                        env!("CARGO_PKG_VERSION"),
+                        " (+https://github.com/Lamy210/SearchSpool)"
+                    ),
                 )
                 .send()
                 .await
@@ -55,15 +64,17 @@ impl SearchBackend for HexBackend {
             let status = resp.status();
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let ra = super::retry_after_header(&resp);
-                return Err(BackendError::RateLimited { retry_after_secs: ra.and_then(|v| v.trim().parse().ok()) });
+                return Err(BackendError::RateLimited {
+                    retry_after_secs: ra.and_then(|v| v.trim().parse().ok()),
+                });
             }
             if !status.is_success() {
                 return Err(super::status_error(status, None));
             }
             // Hex payloads embed full release histories: cap at 2 MiB.
             let bytes = super::read_capped(resp, 2_000_000).await?;
-            let parsed: Vec<HexPackage> =
-                serde_json::from_slice(&bytes).map_err(|e| BackendError::Parse(format!("hex json: {e}")))?;
+            let parsed: Vec<HexPackage> = serde_json::from_slice(&bytes)
+                .map_err(|e| BackendError::Parse(format!("hex json: {e}")))?;
             let mut out: Vec<SearchResult> = parsed
                 .into_iter()
                 .filter(|p| !p.name.is_empty())
@@ -105,6 +116,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v[0].name, "phoenix");
-        assert_eq!(v[0].meta.as_ref().unwrap().description.as_deref(), Some("Web framework"));
+        assert_eq!(
+            v[0].meta.as_ref().unwrap().description.as_deref(),
+            Some("Web framework")
+        );
     }
 }

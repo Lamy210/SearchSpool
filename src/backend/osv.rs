@@ -65,7 +65,10 @@ fn package_name(query: &str, eco: &str) -> Option<String> {
         if eco_words.contains(&tok.to_ascii_lowercase().as_str()) {
             continue;
         }
-        let name: String = tok.chars().take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')).collect();
+        let name: String = tok
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect();
         if name.len() >= 2 && crate::rank::query_version(tok).is_none() {
             let _ = eco;
             return Some(name);
@@ -78,7 +81,12 @@ impl SearchBackend for OsvBackend {
     fn name(&self) -> &str {
         "osv-api"
     }
-    fn search<'a>(&'a self, query: &'a str, count: usize, _lang: &'a str) -> BoxFut<'a, Result<Vec<SearchResult>, BackendError>> {
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        count: usize,
+        _lang: &'a str,
+    ) -> BoxFut<'a, Result<Vec<SearchResult>, BackendError>> {
         Box::pin(async move {
             let Some(eco) = ecosystem_hint(query) else {
                 return Err(BackendError::Empty);
@@ -87,13 +95,23 @@ impl SearchBackend for OsvBackend {
                 return Err(BackendError::Empty);
             };
             let version = crate::rank::query_version(query);
-            let body = OsvRequest { package: OsvPackage { name: name.clone(), ecosystem: eco.to_string() }, version };
+            let body = OsvRequest {
+                package: OsvPackage {
+                    name: name.clone(),
+                    ecosystem: eco.to_string(),
+                },
+                version,
+            };
             let resp = self
                 .client
                 .post("https://api.osv.dev/v1/query")
                 .header(
                     reqwest::header::USER_AGENT,
-                    concat!("SearchSpool/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Lamy210/SearchSpool)"),
+                    concat!(
+                        "SearchSpool/",
+                        env!("CARGO_PKG_VERSION"),
+                        " (+https://github.com/Lamy210/SearchSpool)"
+                    ),
                 )
                 .json(&body)
                 .send()
@@ -102,7 +120,9 @@ impl SearchBackend for OsvBackend {
             let status = resp.status();
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let ra = super::retry_after_header(&resp);
-                return Err(BackendError::RateLimited { retry_after_secs: ra.and_then(|v| v.trim().parse().ok()) });
+                return Err(BackendError::RateLimited {
+                    retry_after_secs: ra.and_then(|v| v.trim().parse().ok()),
+                });
             }
             if !status.is_success() {
                 return Err(super::status_error(status, None));
@@ -110,8 +130,8 @@ impl SearchBackend for OsvBackend {
             // OSV payloads can be large (details markdown): cap at 4 MiB;
             // we only read id/summary.
             let bytes = super::read_capped(resp, 4_000_000).await?;
-            let parsed: OsvResponse =
-                serde_json::from_slice(&bytes).map_err(|e| BackendError::Parse(format!("osv json: {e}")))?;
+            let parsed: OsvResponse = serde_json::from_slice(&bytes)
+                .map_err(|e| BackendError::Parse(format!("osv json: {e}")))?;
             let mut out: Vec<SearchResult> = parsed
                 .vulns
                 .into_iter()
@@ -145,8 +165,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v.vulns[0].id, "GHSA-xxxx");
-        assert_eq!(ecosystem_hint("tokio crates vulnerability"), Some("crates.io"));
+        assert_eq!(
+            ecosystem_hint("tokio crates vulnerability"),
+            Some("crates.io")
+        );
         assert_eq!(ecosystem_hint("async runtime"), None);
-        assert_eq!(package_name("serde crates 1.0.0", "crates.io").as_deref(), Some("serde"));
+        assert_eq!(
+            package_name("serde crates 1.0.0", "crates.io").as_deref(),
+            Some("serde")
+        );
     }
 }

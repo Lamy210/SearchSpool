@@ -54,7 +54,12 @@ impl SearchBackend for PyPiBackend {
     fn name(&self) -> &str {
         "pypi-api"
     }
-    fn search<'a>(&'a self, query: &'a str, count: usize, _lang: &'a str) -> BoxFut<'a, Result<Vec<SearchResult>, BackendError>> {
+    fn search<'a>(
+        &'a self,
+        query: &'a str,
+        count: usize,
+        _lang: &'a str,
+    ) -> BoxFut<'a, Result<Vec<SearchResult>, BackendError>> {
         Box::pin(async move {
             let Some(name) = package_name_from_query(query) else {
                 return Err(BackendError::Empty);
@@ -64,7 +69,11 @@ impl SearchBackend for PyPiBackend {
                 .get(format!("https://pypi.org/pypi/{name}/json"))
                 .header(
                     reqwest::header::USER_AGENT,
-                    concat!("SearchSpool/", env!("CARGO_PKG_VERSION"), " (+https://github.com/Lamy210/SearchSpool)"),
+                    concat!(
+                        "SearchSpool/",
+                        env!("CARGO_PKG_VERSION"),
+                        " (+https://github.com/Lamy210/SearchSpool)"
+                    ),
                 )
                 .send()
                 .await
@@ -75,16 +84,22 @@ impl SearchBackend for PyPiBackend {
             }
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let ra = super::retry_after_header(&resp);
-                return Err(BackendError::RateLimited { retry_after_secs: ra.and_then(|v| v.trim().parse().ok()) });
+                return Err(BackendError::RateLimited {
+                    retry_after_secs: ra.and_then(|v| v.trim().parse().ok()),
+                });
             }
             if !status.is_success() {
                 return Err(super::status_error(status, None));
             }
             let bytes = super::read_capped(resp, 1_000_000).await?;
-            let parsed: PypiResponse =
-                serde_json::from_slice(&bytes).map_err(|e| BackendError::Parse(format!("pypi json: {e}")))?;
+            let parsed: PypiResponse = serde_json::from_slice(&bytes)
+                .map_err(|e| BackendError::Parse(format!("pypi json: {e}")))?;
             let info = parsed.info;
-            let pname = if info.name.is_empty() { name.clone() } else { info.name.clone() };
+            let pname = if info.name.is_empty() {
+                name.clone()
+            } else {
+                info.name.clone()
+            };
             let url = if !info.project_url.is_empty() {
                 info.project_url.clone()
             } else if !info.home_page.is_empty() {
@@ -114,7 +129,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v.info.name, "requests");
-        assert_eq!(package_name_from_query("requests http client").as_deref(), Some("requests"));
+        assert_eq!(
+            package_name_from_query("requests http client").as_deref(),
+            Some("requests")
+        );
         assert_eq!(package_name_from_query("x"), None);
     }
 }

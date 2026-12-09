@@ -1,0 +1,110 @@
+{"id": "g001", "query": "tokio async runtime tutorial", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["tokio.rs", "docs.rs"], "expect_contains": []}
+{"id": "g002", "query": "rust ownership and borrowing rules", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["doc.rust-lang.org", "rust-lang.org"], "expect_contains": []}
+{"id": "g003", "query": "serde derive serialize deserialize", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs", "serde.rs"], "expect_contains": []}
+{"id": "g004", "query": "hyper http2 server rust", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["hyper.rs", "docs.rs"], "expect_contains": []}
+{"id": "g005", "query": "reqwest rustls https client", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g006", "query": "axum routing handlers", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g007", "query": "fetch API MDN web docs", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org"], "expect_contains": []}
+{"id": "g008", "query": "python asyncio event loop", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.python.org"], "expect_contains": []}
+{"id": "g009", "query": "go context cancellation pkg", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["go.dev", "pkg.go.dev"], "expect_contains": []}
+{"id": "g010", "query": "kubernetes deployment yaml", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["kubernetes.io"], "expect_contains": []}
+{"id": "g011", "query": "docker compose services networking", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.docker.com"], "expect_contains": []}
+{"id": "g012", "query": "rust traits and generics book", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["doc.rust-lang.org"], "expect_contains": []}
+{"id": "g013", "query": "anyhow error handling context", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g014", "query": "tracing subscriber rust", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g015", "query": "postgresql jsonb operators", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["postgresql.org"], "expect_contains": []}
+{"id": "g016", "query": "git rebase interactive guide", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["git-scm.com"], "expect_contains": []}
+{"id": "g017", "query": "systemd service unit files", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["freedesktop.org"], "expect_contains": []}
+{"id": "g018", "query": "nginx reverse proxy config", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["nginx.org"], "expect_contains": []}
+{"id": "g019", "query": "redis publish subscribe", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["redis.io"], "expect_contains": []}
+{"id": "g020", "query": "sqlite fts5 full text search", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["sqlite.org"], "expect_contains": []}
+{"id": "g021", "query": "tokio-rs tokio repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/tokio-rs"], "expect_contains": []}
+{"id": "g022", "query": "serde-rs serde repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/serde-rs"], "expect_contains": []}
+{"id": "g023", "query": "tokio-rs axum repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/tokio-rs"], "expect_contains": []}
+{"id": "g024", "query": "BurntSushi ripgrep releases", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/BurntSushi"], "expect_contains": []}
+{"id": "g025", "query": "sharkdp bat repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/sharkdp"], "expect_contains": []}
+{"id": "g026", "query": "ajeetdsouza zoxide repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/ajeetdsouza"], "expect_contains": []}
+{"id": "g027", "query": "starship prompt repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/starship"], "expect_contains": []}
+{"id": "g028", "query": "neovim editor repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/neovim"], "expect_contains": []}
+{"id": "g029", "query": "helix editor repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/helix-editor"], "expect_contains": []}
+{"id": "g030", "query": "biomejs biome repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/biomejs"], "expect_contains": []}
+{"id": "g031", "query": "serde crate documentation", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["crates.io", "docs.rs"], "expect_contains": []}
+{"id": "g032", "query": "tokio crate version", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["crates.io"], "expect_contains": []}
+{"id": "g033", "query": "react npm package", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["npmjs.com"], "expect_contains": []}
+{"id": "g034", "query": "express npm package", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["npmjs.com"], "expect_contains": []}
+{"id": "g035", "query": "requests python http library", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pypi.org"], "expect_contains": []}
+{"id": "g036", "query": "flask python web framework", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pypi.org"], "expect_contains": []}
+{"id": "g037", "query": "phoenix elixir framework", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["hex.pm"], "expect_contains": []}
+{"id": "g038", "query": "ecto elixir database", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["hex.pm"], "expect_contains": []}
+{"id": "g039", "query": "http dart package pub", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pub.dev"], "expect_contains": []}
+{"id": "g040", "query": "flutter pub.dev packages", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pub.dev"], "expect_contains": []}
+{"id": "g041", "query": "lodash npm package", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["npmjs.com"], "expect_contains": []}
+{"id": "g042", "query": "pydantic python validation", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pypi.org"], "expect_contains": []}
+{"id": "g043", "query": "gin web framework go", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pkg.go.dev"], "expect_contains": []}
+{"id": "g044", "query": "django python web framework", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pypi.org", "docs.djangoproject.com"], "expect_contains": []}
+{"id": "g045", "query": "vue npm package", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["npmjs.com"], "expect_contains": []}
+{"id": "g046", "query": "Attention is All You Need transformer paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g047", "query": "BERT pretraining language representations paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g048", "query": "Raft consensus algorithm paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["raft.github.io", "arxiv.org"], "expect_contains": []}
+{"id": "g049", "query": "MapReduce distributed computing paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["usenix.org", "research.google"], "expect_contains": []}
+{"id": "g050", "query": "lambda calculus wikipedia", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["en.wikipedia.org"], "expect_contains": []}
+{"id": "g051", "query": "CAP theorem distributed systems", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["en.wikipedia.org"], "expect_contains": []}
+{"id": "g052", "query": "Merkle tree definition", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["en.wikipedia.org"], "expect_contains": []}
+{"id": "g053", "query": "Bloom filter probabilistic data structure", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["en.wikipedia.org"], "expect_contains": []}
+{"id": "g054", "query": "consistent hashing explained", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["en.wikipedia.org"], "expect_contains": []}
+{"id": "g055", "query": "B-tree database indexing", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["en.wikipedia.org"], "expect_contains": []}
+{"id": "g056", "query": "TCP congestion control", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["en.wikipedia.org"], "expect_contains": []}
+{"id": "g057", "query": "TLS handshake explained", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["developer.mozilla.org", "en.wikipedia.org"], "expect_contains": []}
+{"id": "g058", "query": "OAuth 2.0 authorization framework", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["rfc-editor.org", "oauth.net"], "expect_contains": []}
+{"id": "g059", "query": "CRDT conflict-free replicated data types paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g060", "query": "JSON Web Token introduction", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["jwt.io", "rfc-editor.org"], "expect_contains": []}
+{"id": "g061", "query": "Tokio 非同期ランタイム 入門", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["tokio.rs", "docs.rs", "qiita.com"], "expect_contains": []}
+{"id": "g062", "query": "Rust 所有権と借用 ルール", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["doc.rust-lang.org", "rust-lang.org"], "expect_contains": []}
+{"id": "g063", "query": "serde シリアライズ Rust", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g064", "query": "MDN fetch API 日本語", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org"], "expect_contains": []}
+{"id": "g065", "query": "Python asyncio イベントループ", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.python.org"], "expect_contains": []}
+{"id": "g066", "query": "Git 使い方 入門", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["git-scm.com", "wikipedia.org", "ja.wikipedia.org"], "expect_contains": []}
+{"id": "g067", "query": "Docker 入門 コンテナ", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.docker.com", "docker.com"], "expect_contains": []}
+{"id": "g068", "query": "Kubernetes 入門 デプロイメント", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["kubernetes.io"], "expect_contains": []}
+{"id": "g069", "query": "PostgreSQL JSONB 演算子", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["postgresql.org"], "expect_contains": []}
+{"id": "g070", "query": "systemd サービス ユニット", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["freedesktop.org"], "expect_contains": []}
+{"id": "g071", "query": "nginx リバースプロキシ 設定", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["nginx.org"], "expect_contains": []}
+{"id": "g072", "query": "Redis パブリッシュ 購読", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["redis.io"], "expect_contains": []}
+{"id": "g073", "query": "SQLite FTS5 全文検索", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["sqlite.org"], "expect_contains": []}
+{"id": "g074", "query": "HTTP/2 解説", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org", "httpwg.org"], "expect_contains": []}
+{"id": "g075", "query": "TLS とは 暗号化", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["ja.wikipedia.org"], "expect_contains": []}
+{"id": "g076", "query": "OAuth とは 認可", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["ja.wikipedia.org"], "expect_contains": []}
+{"id": "g077", "query": "機械学習 入門 scikit-learn", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["scikit-learn.org", "ja.wikipedia.org"], "expect_contains": []}
+{"id": "g078", "query": "PyTorch 入門 チュートリアル", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["pytorch.org"], "expect_contains": []}
+{"id": "g079", "query": "TensorFlow 入門", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["tensorflow.org"], "expect_contains": []}
+{"id": "g080", "query": "Docker Compose 使い方", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.docker.com"], "expect_contains": []}
+{"id": "g081", "query": "cargo 使い方 Rust", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["doc.rust-lang.org"], "expect_contains": []}
+{"id": "g082", "query": "rustfmt コード整形", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["rust-lang.org"], "expect_contains": []}
+{"id": "g083", "query": "axum ルーティング Rust", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g084", "query": "hyper HTTP サーバー Rust", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs", "hyper.rs"], "expect_contains": []}
+{"id": "g085", "query": "Tokio チュートリアル 非同期", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["tokio.rs", "docs.rs"], "expect_contains": []}
+{"id": "g086", "query": "WebAssembly とは", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org", "ja.wikipedia.org"], "expect_contains": []}
+{"id": "g087", "query": "CSS Grid レイアウト MDN", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org"], "expect_contains": []}
+{"id": "g088", "query": "TypeScript 入門", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["typescriptlang.org"], "expect_contains": []}
+{"id": "g089", "query": "React 入門 公式", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["react.dev"], "expect_contains": []}
+{"id": "g090", "query": "Vue 入門 公式", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["vuejs.org"], "expect_contains": []}
+{"id": "g091", "query": "Next.js 公式 ドキュメント", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["nextjs.org"], "expect_contains": []}
+{"id": "g092", "query": "SQL 入門 データベース", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["sqlite.org", "postgresql.org"], "expect_contains": []}
+{"id": "g093", "query": "正規表現 使い方", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org", "ja.wikipedia.org"], "expect_contains": []}
+{"id": "g094", "query": "GitHub Actions 使い方", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.github.com"], "expect_contains": []}
+{"id": "g095", "query": "Linux コマンド マニュアル", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["man7.org"], "expect_contains": []}
+{"id": "g096", "query": "Vim 使い方 入門", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["vim.org"], "expect_contains": []}
+{"id": "g097", "query": "Emacs エディタ GNU", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["gnu.org"], "expect_contains": []}
+{"id": "g098", "query": "Haskell 入門", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["haskell.org"], "expect_contains": []}
+{"id": "g099", "query": "Elixir 入門 公式", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["elixir-lang.org"], "expect_contains": []}
+{"id": "g100", "query": "Phoenix Framework 入門", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["phoenixframework.org"], "expect_contains": []}
+{"id": "g101", "query": "tokio 1.75 migration guide", "lang": "en", "category": "docs", "doc_version": "1.75", "expect_domains": ["tokio.rs", "docs.rs"], "expect_contains": []}
+{"id": "g102", "query": "rust 1.75 release notes", "lang": "en", "category": "docs", "doc_version": "1.75", "expect_domains": ["blog.rust-lang.org", "rust-lang.org"], "expect_contains": []}
+{"id": "g103", "query": "python 3.12 whats new", "lang": "en", "category": "docs", "doc_version": "3.12", "expect_domains": ["docs.python.org"], "expect_contains": []}
+{"id": "g104", "query": "kubernetes 1.29 release notes", "lang": "en", "category": "docs", "doc_version": "1.29", "expect_domains": ["kubernetes.io"], "expect_contains": []}
+{"id": "g105", "query": "go 1.22 release blog", "lang": "en", "category": "docs", "doc_version": "1.22", "expect_domains": ["go.dev"], "expect_contains": []}
+{"id": "g106", "query": "node 20 release announcement", "lang": "en", "category": "docs", "doc_version": "20", "expect_domains": ["nodejs.org"], "expect_contains": []}
+{"id": "g107", "query": "typescript 5.4 release notes", "lang": "en", "category": "docs", "doc_version": "5.4", "expect_domains": ["typescriptlang.org", "devblogs.microsoft.com"], "expect_contains": []}
+{"id": "g108", "query": "react 19 release blog", "lang": "en", "category": "docs", "doc_version": "19", "expect_domains": ["react.dev"], "expect_contains": []}
+{"id": "g109", "query": "django 5.0 release notes", "lang": "en", "category": "docs", "doc_version": "5.0", "expect_domains": ["docs.djangoproject.com"], "expect_contains": []}
+{"id": "g110", "query": "rails 7.1 release notes", "lang": "en", "category": "docs", "doc_version": "7.1", "expect_domains": ["rubyonrails.org", "guides.rubyonrails.org"], "expect_contains": []}

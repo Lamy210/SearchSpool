@@ -191,6 +191,18 @@ impl Engine {
         let crates_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
             crate::backend::crates::CratesBackend::new(client.clone()),
         ));
+        let npm_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
+            crate::backend::npm::NpmBackend::new(client.clone()),
+        ));
+        let hex_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
+            crate::backend::hex::HexBackend::new(client.clone()),
+        ));
+        let pypi_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
+            crate::backend::pypi::PyPiBackend::new(client.clone()),
+        ));
+        let osv_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
+            crate::backend::osv::OsvBackend::new(client.clone()),
+        ));
         let policy_fp = crate::cache::policy_fingerprint(&cfg);
         // Provider fingerprint v2: backend identities (display names are
         // credential-redacted), fixed API endpoints, search timeouts and
@@ -233,6 +245,10 @@ impl Engine {
             backends,
             github_backend,
             crates_backend,
+            npm_backend,
+            hex_backend,
+            pypi_backend,
+            osv_backend,
             cache,
             flight: SingleFlight::new(),
             fetch_flight: SingleFlight::new(),

@@ -1,6 +1,6 @@
 # ADR-0009: Fetch identity separation, policy fingerprint, robots RFC outcomes, hard budget guarantee
 
-Status: accepted. Date: 2026-12-11. Refines ADR-0003/0006/0008.
+Status: accepted. Date: 2026-12-11. Refines ADR-0003/0006/0008. NOTE: the robots-outcome paragraph is superseded by ADR-0010 (RFC 9309 mapping).
 
 ## Context
 

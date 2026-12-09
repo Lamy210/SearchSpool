@@ -30,7 +30,7 @@ Detail and evidence mapping: `docs/requirements.md`.
 - ❌ Cold-cache behaviour at 100MB+ DB scale; 24h soak; working-set RSS under load
 - 🟡 Tavily live verification (needs a key); Mojeek/Exa backends ❌
 - ✅ Deep-mode early-exit traced mock test (this PR); pool-hit instrumentation ❌
-- Security follow-ups: charset-aware decode (Shift_JIS etc. currently lossy), dom_smoothie internals on ≤100-deep pages, redirect-target robots on cache hits already covered
+- Security follow-ups: dom_smoothie internals on ≤100-deep pages; charset-aware decode implemented (BOM+label via encoding_rs)
 
 ## P2 — routing, languages, distribution, profiling
 

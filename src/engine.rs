@@ -988,8 +988,8 @@ impl Engine {
                 // (expired_page stays None so no validators are sent).
             } else if page.expires_at > now {
                 // ONE policy deadline shared by both checks (MEDIUM-6).
-                let policy_deadline =
-                    std::time::Instant::now() + Duration::from_secs(self.cfg.fetch_timeout_secs);
+                // Slice of the ONE overall fetch deadline (not a fresh one).
+                let policy_deadline = fetch_deadline;
                 self.fetcher
                     .check_allowed_until(&parsed, policy_deadline)
                     .await?;
@@ -1032,7 +1032,6 @@ impl Engine {
             let extract_timeout = Duration::from_secs(self.cfg.extract_timeout_secs);
             let extract_sem = self.extract_sem.clone();
             let queue_timeout = Duration::from_secs(self.cfg.queue_timeout_secs);
-            let overall = overall_dur;
             let call = self.fetch_flight.do_call(fetch_canon.clone(), || {
                 let url = leader_url.clone();
                 let leader_page = leader_page.clone();
@@ -1148,7 +1147,12 @@ impl Engine {
                     Ok(FetchedData { title, text, final_url, from_cache: false })
                 }
             });
-            let arc = match tokio::time::timeout(overall, call).await {
+            let arc = match tokio::time::timeout(
+                fetch_deadline.saturating_duration_since(std::time::Instant::now()),
+                call,
+            )
+            .await
+            {
                 Ok(Ok(a)) => a,
                 // Extraction-timeout sentinel reaches only the leader itself
                 // (followers promote): surface a clear message, not the

@@ -1,5 +1,7 @@
 pub mod brave;
+pub mod crates;
 pub mod ddg;
+pub mod github;
 pub mod searxng;
 pub mod tavily;
 

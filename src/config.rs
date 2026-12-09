@@ -28,6 +28,8 @@ pub struct Config {
     pub queue_timeout_secs: u64,
     /// Extraction (spawn_blocking) wall-clock budget.
     pub extract_timeout_secs: u64,
+    /// Whole-batch wall-clock budget (all queries together).
+    pub batch_timeout_secs: u64,
     /// L2 cache size cap; oldest entries evicted beyond it.
     pub cache_max_bytes: i64,
     /// Optional Tavily API key (env only).
@@ -62,6 +64,7 @@ impl Default for Config {
             backend_concurrency: 4,
             queue_timeout_secs: 3,
             extract_timeout_secs: 10,
+            batch_timeout_secs: 30,
             cache_max_bytes: 256 * 1024 * 1024,
             tavily_api_key: None,
             fetch_timeout_secs: 15,

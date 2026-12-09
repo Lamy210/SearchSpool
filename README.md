@@ -54,7 +54,9 @@ contractually clean (see `docs/research.md`). SearchSpool therefore never
 pretends one exists:
 
 1. **SearXNG (recommended for local-first).** Run your own instance with JSON
-   format enabled (`formats: [json]` in `settings.yml`), then:
+   format enabled — in current SearXNG that is `search.formats: [html, json]`
+   in `settings.yml` (note: `server.formats` is ignored and yields HTTP 403
+   on `format=json`; verified live 2026-12-11), then:
 
    ```sh
    SEARCHSPOOL_SEARXNG_URL=http://127.0.0.1:8888

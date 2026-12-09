@@ -177,8 +177,11 @@ impl SearchSpoolServer {
                         Ok(o) => format!("## {q_disp}\n{}\n\n", o.text),
                         Err(e) => format!("## {q_disp}\n(error: {e})\n\n"),
                     };
+                    // Reserve ~20 tokens for the possible omission note so
+                    // the FINAL output (note included) stays within cap.
                     if crate::extract::estimate_tokens(&text)
                         + crate::extract::estimate_tokens(&section)
+                        + 20
                         > BATCH_TOTAL_CAP
                     {
                         omitted = p.queries.len() - idx;
@@ -218,10 +221,12 @@ impl SearchSpoolServer {
     pub async fn cache_stats(&self) -> Result<CallToolResult, McpError> {
         let s = self.engine.stats();
         ok_result(format!(
-            "pages={} searches={} db_bytes={} expired_searches={} backends={}",
+            "pages={} searches={} db_bytes={} live_bytes={} wal_bytes={} expired_searches={} backends={}",
             s.pages,
             s.searches,
             s.db_bytes,
+            s.live_bytes,
+            s.wal_bytes,
             s.expired_searches,
             self.engine.backend_names().join(",")
         ))

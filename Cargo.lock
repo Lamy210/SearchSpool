@@ -2020,6 +2020,7 @@ dependencies = [
  "clap",
  "dom_smoothie",
  "ego-tree",
+ "encoding_rs",
  "futures-util",
  "moka",
  "reqwest",

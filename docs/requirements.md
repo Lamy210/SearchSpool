@@ -25,9 +25,9 @@ Unverified items are never reported as passed.
 | Leader-cancel resilience with waiters | ✅ | sentinel + follower promotion loop (`src/singleflight.rs`) | unit: `waiting_follower_is_promoted_when_leader_cancelled` | — |
 | SQLite worker / transaction / capacity eviction | 🟡 | Transactions ✅ (page+FTS atomic), capacity eviction ✅ (256MiB cap, oldest-first, throttled). Dedicated worker thread ❌ — writes offloaded via bounded `spawn_blocking`; connection mutex + busy_timeout serialise (ADR-0008 rationale) | unit: `capacity_eviction_removes_oldest_pages` | bench cache_stats sizes |
 | Cache-Control / ETag / Conditional GET | ✅ | validators stored, 304 touch+serve, max-age honoured (capped), no-store never cached (`src/fetch.rs`, `src/cache.rs`, `src/engine.rs`) | integration: `conditional_get_revalidates_expired_cache`, `no_store_responses_are_not_cached` | mock-server counters |
-| Provider fingerprint / fetch-dedup key separation | ✅ | search key includes backend-set hash; page key = final canonical URL; `provider` column; raw BLAKE3 dedup separate (`src/engine.rs`, `src/cache.rs`) | bench seed via `cache_key` (fingerprint-aware) | — |
+| Provider fingerprint / fetch-dedup key separation | ✅ | search key includes backend-set hash; FETCH key (`urlutil::fetch_key`: exact path+query) separate from dedup `canonicalize`; `provider` + `policy_fp` columns; BLAKE3 raw dedup third key (`src/urlutil.rs`, `src/engine.rs`, `src/cache.rs`) | unit: fetch_key distinguishes slash/query-order/ref; integration: distinct-resource fetches | — (ADR-0009) |
 | Adaptive fan-out / early termination | ✅ | EWMA stats, adaptive fast order (serialized always last), deep early exit (≥2 ok & ≥2×count hits with 2× over-request, traced) (`src/engine.rs`) | unit: adaptive order test. deep early-exit traced integration test (2 mock backends, count=2) | live DDG trace counted |
-| Cold/Warm/L1/L2, 30-agent, live-search benchmarks | ✅ harness / ⚠ live backends | bench: L1, cold-L2 (L1 invalidated per read), batch30 identical+distinct, ja fixture, FTS; `--live-search` flag counts failures | bench 3 runs recorded in `docs/benchmark.md` | cold p95 0.012–0.038ms; live DDG blocked (counted fail) |
+| Cold/Warm/L1/L2, 30-agent, live-search benchmarks | ✅ harness / 🟡 live local | bench: L1, cold-L2, batch30 identical+distinct, ja fixture, FTS, soak loop; `--live-search` counts failures. Live local SearXNG (Docker) E2E done 2026-12-11 | bench 3 runs + live CLI timings in `docs/benchmark.md` | cold live 235–291ms (localhost SearXNG), warm 18ms incl. process spawn; DDG blocked counted |
 
 ## P2 tasks
 
@@ -52,7 +52,6 @@ CLI ✅ · env-only config ✅.
 ## Performance targets status
 
 See `docs/performance.md` (measured table). Headline: idle RSS ~10MB ✅ ·
-cache P95 (L1 <0.05ms, cold L2 ≤0.04ms) ✅ local · fast-search P95 ⚠
-unverified live (DDG blocked; needs real SearXNG/Brave) · output ≤1500tok
+cache P95 (L1 <0.05ms, cold L2 ≤0.04ms) ✅ local · fast-search P95 🟡 verified against LOCAL SearXNG only (cold 235–291ms); WAN/Brave/Tavily unverified · output ≤1500tok
 default ✅ by construction+tests · token reduction 96.6% fixture ✅ ·
 nDCG 🟡 synthetic only · 24h soak ❌ not run · ¥0 mandatory cost ✅.

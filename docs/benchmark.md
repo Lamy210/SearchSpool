@@ -49,6 +49,27 @@ $ searchspool fetch https://example.com/                  # live fetch OK
 [fresh tokens~116] Source: https://example.com/ … (extracted, delimited)
 ```
 
+### Live SearXNG E2E (2026-12-11, Docker `searxng/searxng` on this Mac)
+
+Settings lesson: JSON requires `search.formats: [html, json]` — putting
+`formats` under `server:` is silently ignored and `/search?format=json`
+answers 403 (verified by configuration A/B during this run).
+
+```
+cold (fresh cache dir, process spawn included, count=8, fast mode):
+  "tokio async runtime"  x3: 264 / 235 / 284 ms, tokens~618-666, real results (docs.rs/tutorial)
+  "rust ownership":            291 ms, tokens~859
+  "Rustの非同期処理" (lang=ja): 720 ms, tokens~1437 (within the 1,500 default)
+warm (same cache, process respawn): 18 ms, cache_hit=true
+bench --live-search (deep): 327.7 ms, results=8, tokens~758, trace searxng:ok(16)
+```
+
+These are localhost-backend numbers (SearXNG and SearchSpool on one
+machine): they verify the E2E path, ranking output quality spot-checks
+(top results are the official Tokio docs), and budget enforcement on
+real data — they do NOT establish WAN P95. DDG opt-in from this IP
+remains blocked (counted failure, 1.57 s to fail-fast).
+
 Notes & honesty labels:
 
 - The extraction fixture’s boilerplate sits outside `<article>`; real

@@ -50,6 +50,8 @@ enum Cmd {
     Bench {
         #[arg(long = "live-search")]
         live_search: Option<String>,
+        #[arg(long = "soak-secs")]
+        soak_secs: Option<u64>,
     },
     /// Cache statistics
     CacheStats,
@@ -131,22 +133,27 @@ async fn main() -> anyhow::Result<()> {
             );
             println!("{}", out.text);
         }
-        Cmd::Bench { live_search } => {
+        Cmd::Bench {
+            live_search,
+            soak_secs,
+        } => {
             // Isolated throwaway cache so bench never pollutes the real one.
             let mut cfg = cfg;
             cfg.cache_dir =
                 std::env::temp_dir().join(format!("searchspool-bench-{}", std::process::id()));
             let engine = Engine::build_in_memory(cfg)?;
-            searchspool::bench::run_bench(engine, live_search.as_deref()).await?;
+            searchspool::bench::run_bench(engine, live_search.as_deref(), soak_secs).await?;
         }
         Cmd::CacheStats => {
             let engine = Engine::build(cfg)?;
             let s = engine.stats();
             println!(
-                "pages={} searches={} db_bytes={} expired_searches={} backends={}",
+                "pages={} searches={} db_bytes={} live_bytes={} wal_bytes={} expired_searches={} backends={}",
                 s.pages,
                 s.searches,
                 s.db_bytes,
+                s.live_bytes,
+                s.wal_bytes,
                 s.expired_searches,
                 engine.backend_names().join(",")
             );

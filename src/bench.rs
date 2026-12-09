@@ -59,55 +59,117 @@ fn ndcg_at_10(ranked: &[String], rel: &HashMap<String, i64>) -> f64 {
     }
 }
 
-/// Synthetic golden set: 1 case (graded docs split across two simulated backends)
-/// simulated backends with different rankings (fusion should beat either).
+/// Synthetic golden set: 4 cases (en docs / ja docs / github / versioned
+/// docs), graded docs split across two simulated backends with different
+/// rankings. Synthetic only — NOT web quality evidence (see benchmark.md).
 fn synthetic_ndcg() -> (f64, f64, f64) {
-    // (url, relevance) per query; backends A and B rank differently.
-    type Case = (Vec<(String, i64)>, Vec<String>, Vec<String>);
-    let cases: Vec<Case> = vec![(
-        vec![
-            ("https://docs.rs/tokio".into(), 3),
-            ("https://tokio.rs/docs".into(), 3),
-            ("https://blog.example/tokio-intro".into(), 2),
-            ("https://example.com/async-basics".into(), 2),
-            ("https://news.example/rust-roundup".into(), 1),
-            ("https://spam.example/tokio-crack".into(), 0),
-            ("https://example.com/cooking".into(), 0),
-        ],
-        vec![
-            "https://spam.example/tokio-crack".into(),
-            "https://docs.rs/tokio".into(),
-            "https://blog.example/tokio-intro".into(),
-            "https://example.com/cooking".into(),
-            "https://tokio.rs/docs".into(),
-        ],
-        vec![
-            "https://tokio.rs/docs".into(),
-            "https://example.com/async-basics".into(),
-            "https://docs.rs/tokio".into(),
-            "https://news.example/rust-roundup".into(),
-        ],
-    )];
+    type Case = (
+        &'static str,
+        Category,
+        Vec<(String, i64)>,
+        Vec<String>,
+        Vec<String>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "tokio async runtime",
+            Category::Docs,
+            vec![
+                ("https://docs.rs/tokio".into(), 3),
+                ("https://tokio.rs/docs".into(), 3),
+                ("https://blog.example/tokio-intro".into(), 2),
+                ("https://example.com/async-basics".into(), 2),
+                ("https://news.example/rust-roundup".into(), 1),
+                ("https://spam.example/tokio-crack".into(), 0),
+                ("https://example.com/cooking".into(), 0),
+            ],
+            vec![
+                "https://spam.example/tokio-crack".into(),
+                "https://docs.rs/tokio".into(),
+                "https://blog.example/tokio-intro".into(),
+                "https://example.com/cooking".into(),
+                "https://tokio.rs/docs".into(),
+            ],
+            vec![
+                "https://tokio.rs/docs".into(),
+                "https://example.com/async-basics".into(),
+                "https://docs.rs/tokio".into(),
+                "https://news.example/rust-roundup".into(),
+            ],
+        ),
+        (
+            "Rust 非同期処理 Tokio",
+            Category::Docs,
+            vec![
+                ("https://docs.rs/ja/tokio".into(), 3),
+                ("https://example.jp/rust-async".into(), 3),
+                ("https://blog.example/ja-tokio".into(), 2),
+                ("https://example.com/async-basics".into(), 1),
+                ("https://spam.example/ja".into(), 0),
+            ],
+            vec![
+                "https://spam.example/ja".into(),
+                "https://example.jp/rust-async".into(),
+                "https://example.com/async-basics".into(),
+            ],
+            vec![
+                "https://docs.rs/ja/tokio".into(),
+                "https://blog.example/ja-tokio".into(),
+                "https://example.jp/rust-async".into(),
+            ],
+        ),
+        (
+            "tokio runtime github",
+            Category::Github,
+            vec![
+                ("https://github.com/tokio-rs/tokio".into(), 3),
+                ("https://github.com/tokio-rs/tokio/issues".into(), 2),
+                ("https://example.com/tokio-mirror".into(), 1),
+                ("https://spam.example/gh".into(), 0),
+            ],
+            vec![
+                "https://spam.example/gh".into(),
+                "https://example.com/tokio-mirror".into(),
+                "https://github.com/tokio-rs/tokio".into(),
+            ],
+            vec![
+                "https://github.com/tokio-rs/tokio".into(),
+                "https://github.com/tokio-rs/tokio/issues".into(),
+            ],
+        ),
+        (
+            "tokio 1.75 migration",
+            Category::Docs,
+            vec![
+                ("https://docs.rs/tokio/1.75/migrate".into(), 3),
+                ("https://tokio.rs/migrate-1.75".into(), 3),
+                ("https://example.com/tokio-1.30-notes".into(), 1),
+                ("https://spam.example/v175".into(), 0),
+            ],
+            vec![
+                "https://spam.example/v175".into(),
+                "https://example.com/tokio-1.30-notes".into(),
+                "https://docs.rs/tokio/1.75/migrate".into(),
+            ],
+            vec![
+                "https://tokio.rs/migrate-1.75".into(),
+                "https://docs.rs/tokio/1.75/migrate".into(),
+            ],
+        ),
+    ];
     let mut sum_base = 0.0;
     let mut sum_fused = 0.0;
-    for (docs, list_a_urls, list_b_urls) in &cases {
+    for (query, category, docs, list_a_urls, list_b_urls) in &cases {
         let rel: HashMap<String, i64> = docs.iter().cloned().collect();
         let mk = |urls: &[String], src: &str| -> Vec<SearchResult> {
             urls.iter()
-                .map(|u| {
-                    SearchResult::new(
-                        u.clone(),
-                        u.clone(),
-                        format!("about {u} tokio async runtime"),
-                        src,
-                    )
-                })
+                .map(|u| SearchResult::new(u.clone(), u.clone(), format!("about {u} {query}"), src))
                 .collect()
         };
         let a = mk(list_a_urls, "A");
         let b = mk(list_b_urls, "B");
         let base = ndcg_at_10(&a.iter().map(|r| r.url.clone()).collect::<Vec<_>>(), &rel);
-        let fused = rank::rank_results_for_query(&[a, b], Category::Docs, "tokio async runtime");
+        let fused = rank::rank_results_for_query_version(&[a, b], *category, query, None);
         let fused_urls: Vec<String> = fused.iter().map(|r| r.url.clone()).collect();
         sum_base += base;
         sum_fused += ndcg_at_10(&fused_urls, &rel);
@@ -127,6 +189,7 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
 pub async fn run_bench(
     engine: std::sync::Arc<Engine>,
     live_search: Option<&str>,
+    soak_secs: Option<u64>,
 ) -> anyhow::Result<()> {
     println!("SearchSpool offline bench (deterministic, no network)");
     println!("backends: {:?}", engine.backend_names());
@@ -230,6 +293,19 @@ pub async fn run_bench(
         30
     );
 
+    // 2b) Fetch-path L1 (get_page_any hits memory after put_page)
+    let mut latf = Vec::new();
+    for _ in 0..200 {
+        let t = Instant::now();
+        assert!(engine.cache().get_page_any(&canon).is_some());
+        latf.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    println!(
+        "fetch_l1_ms: p50={:.3} p95={:.3} (n=200, get_page_any L1)",
+        percentile(latf.clone(), 50.0),
+        percentile(latf.clone(), 95.0)
+    );
+
     // 4b) Cold L2 path: invalidate L1 before every read (SQLite + zstd each time)
     let mut cold_lat = Vec::new();
     for _ in 0..50 {
@@ -301,6 +377,33 @@ pub async fn run_bench(
         t.elapsed().as_secs_f64() * 1000.0,
         hits.len()
     );
+
+    // 6b) Optional soak loop (bounded duration; 24h soak is a separate run)
+    if let Some(secs) = soak_secs {
+        let deadline = Instant::now() + std::time::Duration::from_secs(secs);
+        let mut ops = 0u64;
+        let mut errors = 0u64;
+        let mut i = 0u64;
+        while Instant::now() < deadline {
+            let url = format!("https://example.com/soak/{}", i % 500);
+            let c = crate::urlutil::fetch_key(&url);
+            engine
+                .cache()
+                .put_page(&url, &c, "Soak", "tokio async soak text", b"raw", 3600);
+            if engine.cache().get_page_any(&c).is_none() {
+                errors += 1;
+            }
+            let _ = engine.cache().search_pages("tokio async", 3);
+            ops += 1;
+            i += 1;
+        }
+        let s = engine.stats();
+        println!(
+            "soak: secs={} ops={} errors={} pages={} searches={} live_bytes={}",
+            secs, ops, errors, s.pages, s.searches, s.live_bytes
+        );
+        assert_eq!(errors, 0, "soak errors must be zero");
+    }
 
     // 7) Optional LIVE search timing (real backend; failures counted & printed)
     if let Some(q) = live_search {

@@ -293,6 +293,27 @@ fn header_opt(resp: &reqwest::Response, name: reqwest::header::HeaderName) -> Op
         .map(|s| s.to_string())
 }
 
+/// Decode a fetched body honoring BOM and the declared charset
+/// (WHATWG encoding labels via encoding_rs: Shift_JIS/EUC-JP/ISO-2022-JP
+/// for Japanese pages, windows-31j, etc.). Falls back to lossy UTF-8.
+pub fn decode_body(bytes: &[u8], content_type: &str) -> String {
+    if let Some((enc, _)) = encoding_rs::Encoding::for_bom(bytes) {
+        return enc.decode(bytes).0.into_owned();
+    }
+    let label = content_type.split(';').find_map(|part| {
+        let p = part.trim().to_ascii_lowercase();
+        p.strip_prefix("charset=")
+            .map(|v| v.trim().trim_matches('"').to_string())
+    });
+    if let Some(enc) = label
+        .as_deref()
+        .and_then(|l| encoding_rs::Encoding::for_label(l.as_bytes()))
+    {
+        return enc.decode(bytes).0.into_owned();
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 pub struct Fetcher {
     cfg: Config,
     robots_cache: Mutex<HashMap<String, (RobotsRules, std::time::Instant)>>,
@@ -485,7 +506,7 @@ impl Fetcher {
                 let hop_matches = v
                     .expected_canonical
                     .as_deref()
-                    .map(|exp| crate::urlutil::canonicalize(current.as_str()) == exp)
+                    .map(|exp| crate::urlutil::fetch_key(current.as_str()) == exp)
                     .unwrap_or(false); // no expected canonical: never send validators
                 if hop_matches {
                     if let Some(et) = &v.etag {
@@ -684,9 +705,24 @@ impl Fetcher {
         .await
         {
             Ok(f) if !f.not_modified => (parse_robots(&String::from_utf8_lossy(&f.body)), true),
-            // 404 robots.txt is a definitive allow-all (RFC 9309): cacheable.
-            // (Our fetch layer surfaces it as this exact internal error.)
+            // RFC 9309 outcomes: 404 = definitive allow-all; 401/403 and
+            // 5xx = assume complete disallow (cached; 5xx may over-block
+            // transiently for the cache TTL — documented tradeoff).
+            // Other transport errors fail open for this call, uncached.
             Err(e) if e == "upstream HTTP 404" => (RobotsRules::default(), true),
+            Err(e)
+                if e == "upstream HTTP 401"
+                    || e == "upstream HTTP 403"
+                    || e.starts_with("upstream HTTP 5") =>
+            {
+                (
+                    RobotsRules {
+                        disallow: vec!["/".to_string()],
+                        allow: vec![],
+                    },
+                    true,
+                )
+            }
             _ => (RobotsRules::default(), false),
         };
         let allowed = parsed.is_allowed(url.path());
@@ -793,5 +829,14 @@ mod tests {
         assert!(!r2.is_allowed("/doc.pdf"));
         assert!(r2.is_allowed("/doc.pdfx"));
         assert!(r2.is_allowed("/doc.txt"));
+    }
+
+    #[test]
+    fn decode_shift_jis_japanese() {
+        let jp = "こんにちは世界これはテストです";
+        let enc = encoding_rs::Encoding::for_label(b"shift_jis").unwrap();
+        let (bytes, _, _) = enc.encode(jp);
+        assert_eq!(decode_body(&bytes, "text/html; charset=shift_jis"), jp);
+        assert_eq!(decode_body(jp.as_bytes(), "text/html; charset=utf-8"), jp);
     }
 }

@@ -1,7 +1,7 @@
 use crate::model::SearchResult;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -53,18 +53,26 @@ pub struct CachedPage {
     /// Provider/fetch fingerprint: where this cached copy came from
     /// ("web_fetch" today; kept separate from the dedup key below).
     pub provider: String,
+    /// Security-policy fingerprint at fetch time; mismatched rows are
+    /// never served (see policy_fingerprint). Empty = legacy (refused).
+    pub policy_fp: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CacheStats {
     pub pages: i64,
     pub searches: i64,
+    /// Physical DB file pages (incl. freelist).
     pub db_bytes: i64,
+    /// In-use bytes (excludes freelist) — the capacity-relevant number.
+    pub live_bytes: i64,
+    pub wal_bytes: i64,
     pub expired_searches: i64,
 }
 
 pub struct SearchCache {
     db: Mutex<Connection>,
+    db_path: Option<PathBuf>,
     puts_since_evict_check: std::sync::atomic::AtomicU64,
     // L1 values carry the DB expiry epoch secs: an L1 hit must never
     // outlive its DB row TTL (builder TTL is only an eviction horizon).
@@ -91,6 +99,10 @@ fn migrate_pages_schema(conn: &Connection) -> Result<()> {
             "provider",
             "ALTER TABLE pages ADD COLUMN provider TEXT NOT NULL DEFAULT 'web_fetch'",
         ),
+        (
+            "policy_fp",
+            "ALTER TABLE pages ADD COLUMN policy_fp TEXT NOT NULL DEFAULT ''",
+        ),
     ] {
         if !cols.iter().any(|c| c == name) {
             conn.execute(ddl, [])?;
@@ -110,6 +122,7 @@ pub struct PagePut<'a> {
     pub etag: Option<&'a str>,
     pub last_modified: Option<&'a str>,
     pub provider: &'a str,
+    pub policy_fp: &'a str,
 }
 
 type PageRow = (
@@ -121,7 +134,20 @@ type PageRow = (
     Option<String>,
     Option<String>,
     String,
+    String,
 );
+
+/// Fingerprint of the fetch security posture. Pages stamped with a
+/// different fingerprint came from a laxer/different policy era and must
+/// not be reused (external review P0: cached sensitive data must not
+/// leak into later, stricter configurations).
+pub fn policy_fingerprint(cfg: &crate::config::Config) -> String {
+    hash_key(&[
+        &cfg.allow_private_addrs.to_string(),
+        &cfg.respect_robots.to_string(),
+        "policy-v1",
+    ])
+}
 
 impl SearchCache {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -153,6 +179,7 @@ impl SearchCache {
         migrate_pages_schema(&conn)?;
         Ok(Self {
             db: Mutex::new(conn),
+            db_path: Some(path.clone()),
             puts_since_evict_check: std::sync::atomic::AtomicU64::new(0),
             // Weighed by approximate KiB so L1 is memory-bounded, not just
             // entry-bounded (512 huge pages must not mean 512 MB).
@@ -185,12 +212,13 @@ impl SearchCache {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(
             "CREATE TABLE pages(canonical TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL,
-                text_zstd BLOB NOT NULL, raw_hash BLOB NOT NULL, fetched_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, etag TEXT, last_modified TEXT, provider TEXT NOT NULL DEFAULT 'web_fetch');
+                text_zstd BLOB NOT NULL, raw_hash BLOB NOT NULL, fetched_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, etag TEXT, last_modified TEXT, provider TEXT NOT NULL DEFAULT 'web_fetch', policy_fp TEXT NOT NULL DEFAULT '');
              CREATE TABLE searches(query_key TEXT PRIMARY KEY, results_zstd BLOB NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
              CREATE VIRTUAL TABLE pages_fts USING fts5(canonical UNINDEXED, title, text, tokenize='trigram'); CREATE TABLE aliases(requested TEXT PRIMARY KEY, final TEXT NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
         Ok(Self {
             db: Mutex::new(conn),
+            db_path: None,
             puts_since_evict_check: std::sync::atomic::AtomicU64::new(0),
             l1_search: moka::sync::Cache::builder()
                 .max_capacity(16 * 1024)
@@ -261,7 +289,8 @@ impl SearchCache {
     }
 
     fn row_to_page(&self, canonical: &str, row: PageRow) -> Option<std::sync::Arc<CachedPage>> {
-        let (url, title, blob, fetched_at, expires_at, etag, last_modified, provider) = row;
+        let (url, title, blob, fetched_at, expires_at, etag, last_modified, provider, policy_fp) =
+            row;
         let text = String::from_utf8(zstd_decompress(&blob).ok()?).ok()?;
         Some(std::sync::Arc::new(CachedPage {
             url,
@@ -273,6 +302,7 @@ impl SearchCache {
             etag,
             last_modified,
             provider,
+            policy_fp,
         }))
     }
 
@@ -284,9 +314,9 @@ impl SearchCache {
         let row = {
             let conn = self.db.lock().ok()?;
             let sql = if only_fresh {
-                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider FROM pages WHERE canonical=?1 AND expires_at>?2"
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp FROM pages WHERE canonical=?1 AND expires_at>?2"
             } else {
-                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider FROM pages WHERE canonical=?1"
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp FROM pages WHERE canonical=?1"
             };
             let get = |r: &rusqlite::Row| -> rusqlite::Result<PageRow> {
                 Ok((
@@ -299,6 +329,7 @@ impl SearchCache {
                     r.get(6)?,
                     r.get::<_, Option<String>>(7)?
                         .unwrap_or_else(|| "web_fetch".to_string()),
+                    r.get::<_, Option<String>>(8)?.unwrap_or_default(),
                 ))
             };
             if only_fresh {
@@ -327,7 +358,34 @@ impl SearchCache {
     /// Fetch a page row INCLUDING expired rows (for conditional revalidation
     /// with stored ETag/Last-Modified). DB is authoritative here.
     pub fn get_page_any(&self, canonical: &str) -> Option<std::sync::Arc<CachedPage>> {
-        self.query_page_row(canonical, false)
+        // L1 first (even expired tuples: callers check expires_at and use
+        // validators for revalidation) — avoids SQLite+zstd per fetch
+        // when the page is already memory-resident (P1 L1 utilisation).
+        if let Some((v, _)) = self.l1_page.get(canonical) {
+            return Some(v);
+        }
+        let page = self.query_page_row(canonical, false)?;
+        self.l1_page
+            .insert(canonical.to_string(), (page.clone(), page.expires_at));
+        Some(page)
+    }
+
+    /// Update stored validators after a 304 that carried new ones.
+    pub fn update_validators(
+        &self,
+        canonical: &str,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) {
+        if etag.is_none() && last_modified.is_none() {
+            return;
+        }
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "UPDATE pages SET etag=COALESCE(?2,etag), last_modified=COALESCE(?3,last_modified) WHERE canonical=?1",
+                params![canonical, etag, last_modified],
+            );
+        }
     }
 
     /// Refresh expiry after a 304 revalidation (and refresh L1 tuple).
@@ -506,11 +564,12 @@ impl SearchCache {
             etag: None,
             last_modified: None,
             provider: "web_fetch",
+            policy_fp: "", // legacy wrapper: engine passes the real fingerprint
         });
     }
 
     pub fn put_page_full(&self, page: &PagePut<'_>) {
-        let (url, canonical, title, text, raw, ttl_secs, etag, last_modified, provider) = (
+        let (url, canonical, title, text, raw, ttl_secs, etag, last_modified, provider, policy_fp) = (
             page.url,
             page.canonical,
             page.title,
@@ -520,6 +579,7 @@ impl SearchCache {
             page.etag,
             page.last_modified,
             page.provider,
+            page.policy_fp,
         );
         let raw_hash = blake3::hash(raw).as_bytes().to_vec();
         let Ok(comp) = zstd_compress(text.as_bytes()) else {
@@ -536,8 +596,8 @@ impl SearchCache {
                 .unwrap_or(false);
             if same {
                 let _ = conn.execute(
-                    "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6 WHERE canonical=?3",
-                    params![now, now + ttl_secs, canonical, etag, last_modified, provider],
+                    "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6, policy_fp=?7 WHERE canonical=?3",
+                    params![now, now + ttl_secs, canonical, etag, last_modified, provider, policy_fp],
                 );
                 // Release the DB lock BEFORE re-reading the row (the mutex
                 // is not reentrant — querying under the held lock deadlocks).
@@ -561,8 +621,8 @@ impl SearchCache {
                 let tx = tx;
                 let mut failed = false;
                 if let Err(e) = tx.execute(
-                    "INSERT OR REPLACE INTO pages(canonical,url,title,text_zstd,raw_hash,fetched_at,expires_at,etag,last_modified,provider) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                    params![canonical, url, title, comp, raw_hash, now, now + ttl_secs, etag, last_modified, provider],
+                    "INSERT OR REPLACE INTO pages(canonical,url,title,text_zstd,raw_hash,fetched_at,expires_at,etag,last_modified,provider,policy_fp) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    params![canonical, url, title, comp, raw_hash, now, now + ttl_secs, etag, last_modified, provider, policy_fp],
                 ) {
                     tracing::warn!("page cache INSERT failed: {e}");
                     failed = true;
@@ -604,6 +664,7 @@ impl SearchCache {
                     etag: etag.map(|s| s.to_string()),
                     last_modified: last_modified.map(|s| s.to_string()),
                     provider: provider.to_string(),
+                    policy_fp: policy_fp.to_string(),
                 }),
                 now + ttl_secs,
             ),
@@ -649,10 +710,31 @@ impl SearchCache {
         ));
         let page_count = get_i64("PRAGMA page_count");
         let page_size = get_i64("PRAGMA page_size");
+        let live_bytes = {
+            let fl: i64 = conn
+                .as_ref()
+                .and_then(|c| {
+                    c.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0))
+                        .ok()
+                })
+                .unwrap_or(0);
+            (page_count - fl).max(0) * page_size
+        };
+        let wal_bytes = self
+            .db_path
+            .as_ref()
+            .map(|p| {
+                std::fs::metadata(format!("{}-wal", p.display()))
+                    .map(|m| m.len() as i64)
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
         CacheStats {
             pages,
             searches,
             db_bytes: page_count * page_size,
+            live_bytes,
+            wal_bytes,
             expired_searches: expired,
         }
     }

@@ -52,6 +52,16 @@ async fn start_mock() -> MockServer {
                     ]}"#.to_string())
                 } else if path.starts_with("/redir") {
                     ("302 Found", "text/html", String::new())
+                } else if path == "/docs" || path == "/docs/" {
+                    let body = if path == "/docs" {
+                        "<html><head><title>DocsNoSlash</title></head><body><article><p>docs without trailing slash body content here</p></article></body></html>".to_string()
+                    } else {
+                        "<html><head><title>DocsSlash</title></head><body><article><p>docs WITH trailing slash body content here</p></article></body></html>".to_string()
+                    };
+                    ("200 OK", "text/html", body)
+                } else if path.starts_with("/echo") {
+                    let body = format!("<html><head><title>Echo</title></head><body><article><p>ECHO:{path} and more text for extraction purposes here</p></article></body></html>");
+                    ("200 OK", "text/html", body)
                 } else if path.starts_with("/etag") {
                     if req.to_ascii_lowercase().contains("if-none-match") {
                         ("304 Not Modified", "text/html", String::new())
@@ -276,6 +286,7 @@ async fn conditional_get_revalidates_expired_cache() {
     let canon = searchspool::urlutil::canonicalize(&url);
     // Seed an EXPIRED cached copy with validators; server answers 304 to
     // the conditional request, so the cached text must be served.
+    let fp = searchspool::cache::policy_fingerprint(&engine.cfg);
     engine.cache().put_page_full(&searchspool::cache::PagePut {
         url: &url,
         canonical: &canon,
@@ -286,6 +297,7 @@ async fn conditional_get_revalidates_expired_cache() {
         etag: Some("\"v1\""),
         last_modified: None,
         provider: "web_fetch",
+        policy_fp: &fp,
     });
     let out = engine
         .web_fetch(&url, None, Some(1000), None)
@@ -445,4 +457,95 @@ async fn deep_early_exit_is_traced() {
         "trace: {:?}",
         out.backend_trace
     );
+}
+
+#[tokio::test]
+async fn fetch_keys_distinguish_http_resources() {
+    // Fetch-key separation regression: ?ref=v1 vs ?ref=v2 and trailing
+    // slash variants are DIFFERENT HTTP resources and must never share
+    // a cache entry (dedup canonicalization still merges them for ranking).
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let v1 = format!("{}/echo?ref=v1", mock.base);
+    let v2 = format!("{}/echo?ref=v2", mock.base);
+    let o1 = engine.web_fetch(&v1, None, Some(1000), None).await.unwrap();
+    assert!(o1.text.contains("ref=v1"), "{}", o1.text);
+    let o2 = engine.web_fetch(&v2, None, Some(1000), None).await.unwrap();
+    assert!(
+        o2.text.contains("ref=v2"),
+        "v2 resource must not serve v1 cache: {}",
+        o2.text
+    );
+    assert!(!o2.from_cache);
+    let o1b = engine.web_fetch(&v1, None, Some(1000), None).await.unwrap();
+    assert!(o1b.from_cache && o1b.text.contains("ref=v1"));
+
+    let a = engine
+        .web_fetch(&format!("{}/docs", mock.base), None, Some(1000), None)
+        .await
+        .unwrap();
+    let b = engine
+        .web_fetch(&format!("{}/docs/", mock.base), None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(a.text.contains("without trailing slash"), "{}", a.text);
+    assert!(b.text.contains("WITH trailing slash"), "{}", b.text);
+}
+
+#[tokio::test]
+async fn fetch_output_respects_hard_token_budget() {
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let out = engine
+        .web_fetch(
+            &format!("{}/page", mock.base),
+            Some("tokio"),
+            Some(200),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.tokens_est <= 200,
+        "tokens_est={} must fit the 200 budget: {}",
+        out.tokens_est,
+        out.text
+    );
+}
+
+#[tokio::test]
+async fn policy_mismatched_cache_rows_are_never_served() {
+    // Rows stamped under a different security policy (e.g. fetched in a
+    // laxer era) must be evicted and refetched, never served.
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let url = format!("{}/page", mock.base);
+    let canon = searchspool::urlutil::fetch_key(&url);
+    engine.cache().put_page_full(&searchspool::cache::PagePut {
+        url: &url,
+        canonical: &canon,
+        title: "Seeded lax",
+        text: "SEEDEDSECRETTOKEN tokio",
+        raw: b"seed",
+        ttl_secs: 3600,
+        etag: None,
+        last_modified: None,
+        provider: "web_fetch",
+        policy_fp: "bogus-policy-from-lax-era",
+    });
+    let out = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(
+        !out.text.contains("SEEDEDSECRETTOKEN"),
+        "mismatched-policy row must not be served: {}",
+        out.text
+    );
+    assert!(
+        out.text.contains("Tokio is an asynchronous runtime"),
+        "must have refetched: {}",
+        out.text
+    );
+    assert!(!out.from_cache);
 }

@@ -300,7 +300,7 @@ pub async fn run_bench(
     bigdb_mb: Option<u64>,
     task_query: Option<&str>,
 ) -> anyhow::Result<()> {
-    println!("SearchSpool offline bench (deterministic, no network)");
+    println!("SearchSpool bench (offline sections deterministic; --golden/--load-agents/--task/--live-search hit the network)");
     println!("backends: {:?}", engine.backend_names());
 
     // 1) Extraction + token reduction on fixtures
@@ -627,10 +627,19 @@ pub async fn run_bench(
         let n = n_raw.clamp(1, 64);
         let started = Instant::now();
         let mut futs = Vec::new();
+        let run_tag = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
         for i in 0..n {
             let e = engine.clone();
+            let run_tag = run_tag.clone();
             futs.push(async move {
-                let q = format!("tokio async runtime loadagent{i}zz");
+                let q = format!("tokio async runtime loadagent{i}zz{run_tag}");
                 let t0 = Instant::now();
                 let r = e
                     .web_search(
@@ -680,6 +689,10 @@ pub async fn run_bench(
                 .put_page(&url, &canon, "BigDB", &text, text.as_bytes(), 3600);
             i += 1;
             if i > 200_000 {
+                println!(
+                    "bigdb: FAILED to reach target_mb={mb} within page cap (live_bytes={})",
+                    big.cache().stats().live_bytes
+                );
                 break;
             }
         }
@@ -692,9 +705,15 @@ pub async fn run_bench(
             let _ = big.cache().get_page(&last_canon);
             cold_lat.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
-        let t0 = Instant::now();
-        let hits = big.cache().search_pages("tokio async benchmark", 5);
-        let fts_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut fts_times = Vec::new();
+        let mut hits = Vec::new();
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            hits = big.cache().search_pages("tokio async benchmark", 5);
+            fts_times.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        fts_times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let fts_ms = fts_times[fts_times.len() / 2];
         let s = big.cache().stats();
         println!(
             "bigdb: target_mb={} pages={} live_bytes={} cold_get_p50={:.3} cold_get_p95={:.3} fts_hits={} fts_ms={:.3}",
@@ -729,26 +748,19 @@ pub async fn run_bench(
                 let search_ms = t0.elapsed().as_secs_f64() * 1000.0;
                 let top_url = out.results[0].url.clone();
                 let t1 = Instant::now();
+                let mut used_fallback = false;
                 let fetch_res = match engine.web_fetch(&top_url, Some(q), Some(1500), None).await {
                     Ok(f) => Ok(f),
                     Err(e) => {
                         // Bench-only fallback: resolve redirector links
-                        // (e.g. SearXNG brave /go/v1/...) via HEAD to the
-                        // final public URL, then fetch through the engine.
-                        let client = reqwest::Client::builder()
-                            .timeout(std::time::Duration::from_secs(10))
-                            .build()
-                            .unwrap_or_default();
-                        match client.head(&top_url).send().await {
-                            Ok(resp) => {
-                                let fin = resp.url().to_string();
-                                if fin != top_url {
-                                    engine.web_fetch(&fin, Some(q), Some(1500), None).await
-                                } else {
-                                    Err(e)
-                                }
+                        // (e.g. SearXNG brave /go/v1/...) through the
+                        // SSRF-guarded resolver, then fetch via the engine.
+                        match engine.resolve_url(&top_url).await {
+                            Ok(fin) if fin != top_url => {
+                                used_fallback = true;
+                                engine.web_fetch(&fin, Some(q), Some(1500), None).await
                             }
-                            Err(_) => Err(e),
+                            _ => Err(e),
                         }
                     }
                 };
@@ -756,35 +768,34 @@ pub async fn run_bench(
                 match fetch_res {
                     Ok(f) => {
                         let task_tokens = out.tokens_est + f.tokens_est;
-                        let raw_tokens = match reqwest::Client::builder()
-                            .timeout(std::time::Duration::from_secs(15))
-                            .build()
-                        {
-                            Ok(client) => match client.get(&top_url).send().await {
-                                Ok(resp) => {
-                                    let txt = resp.text().await.unwrap_or_default();
-                                    extract::estimate_tokens(
-                                        &txt.chars().take(2_000_000).collect::<String>(),
-                                    )
+                        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        // Raw baseline via the SSRF-guarded fetcher with a
+                        // streaming byte cap (never an unbounded download).
+                        // Failures are reported explicitly, never as 0.
+                        let (raw_tokens, raw_note) =
+                            match engine.fetch_raw_capped(&top_url, 2_000_000).await {
+                                Ok((_, bytes, ctype)) => {
+                                    let txt = crate::fetch::decode_body(&bytes, &ctype);
+                                    (extract::estimate_tokens(&txt), "raw_ok".to_string())
                                 }
-                                Err(_) => 0,
-                            },
-                            Err(_) => 0,
-                        };
+                                Err(e) => (0, format!("raw_failed:{e}")),
+                            };
                         let reduction = if raw_tokens > 0 {
                             100.0 * (1.0 - task_tokens as f64 / raw_tokens as f64)
                         } else {
                             0.0
                         };
                         println!(
-                            "task: query={q:?} top={} search_ms={:.0} fetch_ms={:.0} task_tokens={} raw_html_tokens={} reduction={:.1}% total_ms={:.0}",
+                            "task: query={q:?} top={} search_ms={:.0} fetch_ms={:.0} fetch_fallback={} task_tokens={} raw_html_tokens={} reduction={:.1}% total_ms={:.0} ({})",
                             top_url.chars().take(90).collect::<String>(),
                             search_ms,
                             fetch_ms,
+                            used_fallback,
                             task_tokens,
                             raw_tokens,
                             reduction,
-                            t0.elapsed().as_secs_f64() * 1000.0,
+                            total_ms,
+                            raw_note,
                         );
                     }
                     Err(e) => println!("task: query={q:?} fetch FAILED (counted): {e}"),

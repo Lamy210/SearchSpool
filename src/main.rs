@@ -46,7 +46,7 @@ enum Cmd {
         #[arg(long)]
         max_tokens: Option<usize>,
     },
-    /// Offline benchmark harness (no network unless --live-search is given)
+    /// Benchmark harness (offline sections deterministic; --golden/--load-agents/--task/--live-search use the configured backend)
     Bench {
         #[arg(long = "live-search")]
         live_search: Option<String>,

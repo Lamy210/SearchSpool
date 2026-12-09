@@ -184,10 +184,24 @@ impl Engine {
             crate::backend::crates::CratesBackend::new(client.clone()),
         ));
         let policy_fp = crate::cache::policy_fingerprint(&cfg);
+        // Provider fingerprint v2: backend identities (display names are
+        // credential-redacted), fixed API endpoints, search timeouts and
+        // the cache schema version. API KEYS ARE NEVER INCLUDED (they are
+        // not identity; rotating a key must not bust the cache) and the
+        // fingerprint itself is a hash hex string (safe to log/stats).
+        const CACHE_SCHEMA_VERSION: &str = "searchspool-cache-v3";
         let backend_fingerprint = {
             let mut names: Vec<String> = backends.iter().map(|b| b.name().to_string()).collect();
             names.sort();
-            hash_key(&[&names.join(",")])
+            hash_key(&[
+                CACHE_SCHEMA_VERSION,
+                &names.join(","),
+                "api.search.brave.com,api.tavily.com,api.github.com,crates.io,lite.duckduckgo.com,html.duckduckgo.com",
+                &cfg.backend_timeout_fast_ms.to_string(),
+                &cfg.backend_timeout_deep_ms.to_string(),
+                &cfg.search_overall_fast_ms.to_string(),
+                &cfg.search_overall_deep_ms.to_string(),
+            ])
         };
         let backend_gates: std::collections::HashMap<String, Arc<tokio::sync::Semaphore>> =
             backends
@@ -249,6 +263,7 @@ impl Engine {
                 Mode::Deep => "deep",
             },
             &self.backend_fingerprint,
+            &self.policy_fp,
             doc_version.unwrap_or(""),
         ])
     }
@@ -925,6 +940,16 @@ impl Engine {
         }
         let fetch_canon = crate::urlutil::fetch_key(url);
         let now = crate::cache::now_secs();
+        // ONE overall fetch deadline for the whole operation, cache lookup
+        // included (external review P0): fresh-hit policy checks and the
+        // singleflight fetch are all slices of it.
+        let overall_dur = Duration::from_secs(
+            self.cfg.fetch_timeout_secs
+                + self.cfg.extract_timeout_secs
+                + self.cfg.queue_timeout_secs
+                + 5,
+        );
+        let fetch_deadline = std::time::Instant::now() + overall_dur;
         // --- Cache lookup with integrity + policy revalidation ---
         // Integrity: stored final URL must canonicalize to the row key.
         // Policy: fresh hits re-pass SSRF (incl. DNS re-resolution) and
@@ -938,12 +963,16 @@ impl Engine {
         let (lookup_canonical, cached_page) = {
             let cache = self.cache.clone();
             let req = fetch_canon.clone();
-            tokio::task::spawn_blocking(move || {
-                let lookup = cache.get_alias(&req).unwrap_or(req);
-                let page = cache.get_page_any(&lookup);
-                (lookup, page)
-            })
+            tokio::time::timeout(
+                fetch_deadline.saturating_duration_since(std::time::Instant::now()),
+                tokio::task::spawn_blocking(move || {
+                    let lookup = cache.get_alias(&req).unwrap_or(req);
+                    let page = cache.get_page_any(&lookup);
+                    (lookup, page)
+                }),
+            )
             .await
+            .map_err(|_| "cache lookup timed out (overall fetch deadline)".to_string())?
             .map_err(|e| format!("cache lookup task failed: {e}"))?
         };
         if let Some(page) = cached_page {
@@ -953,6 +982,10 @@ impl Engine {
                 self.cache.evict_page(&lookup_canonical);
             } else if crate::urlutil::fetch_key(&page.url) != page.canonical {
                 self.cache.evict_page(&lookup_canonical);
+            } else if page.vary.as_deref() == Some("*") {
+                // Vary: * — response varies on unforeseen request headers:
+                // never serve cached, never conditional. Full fetch below
+                // (expired_page stays None so no validators are sent).
             } else if page.expires_at > now {
                 // ONE policy deadline shared by both checks (MEDIUM-6).
                 let policy_deadline =
@@ -999,12 +1032,7 @@ impl Engine {
             let extract_timeout = Duration::from_secs(self.cfg.extract_timeout_secs);
             let extract_sem = self.extract_sem.clone();
             let queue_timeout = Duration::from_secs(self.cfg.queue_timeout_secs);
-            let overall = Duration::from_secs(
-                self.cfg.fetch_timeout_secs
-                    + self.cfg.extract_timeout_secs
-                    + self.cfg.queue_timeout_secs
-                    + 5,
-            );
+            let overall = overall_dur;
             let call = self.fetch_flight.do_call(fetch_canon.clone(), || {
                 let url = leader_url.clone();
                 let leader_page = leader_page.clone();
@@ -1021,10 +1049,22 @@ impl Engine {
                         if crate::urlutil::fetch_key(&fetched.final_url) != page.canonical {
                             return Err("304 for unexpected final URL (refusing to serve mismatched cache)".into());
                         }
-                        if fetched.etag.is_some() || fetched.last_modified.is_some() {
-                            cache.update_validators(&page.canonical, fetched.etag.as_deref(), fetched.last_modified.as_deref());
+                        if fetched.cache_no_store() {
+                            // 304 carrying no-store: purge the stored copy and
+                            // refuse to serve it; the next fetch is unconditional.
+                            cache.evict_page(&page.canonical);
+                            return Err("revalidation returned no-store; cached copy purged — retry".into());
                         }
-                        let ttl = fetched.cache_max_age().map(|m| m.min(page_ttl_cfg)).unwrap_or(page_ttl_cfg);
+                        if fetched.etag.is_some() || fetched.last_modified.is_some() || fetched.vary.is_some() {
+                            cache.update_validators(&page.canonical, fetched.etag.as_deref(), fetched.last_modified.as_deref(), fetched.vary.as_deref());
+                        }
+                        // no-cache on a 304: stored response must be revalidated
+                        // before every use -> expire immediately (ttl 0).
+                        let ttl = if fetched.cache_no_cache() {
+                            0
+                        } else {
+                            fetched.cache_max_age().map(|m| m.min(page_ttl_cfg)).unwrap_or(page_ttl_cfg)
+                        };
                         cache.touch_page(&page.canonical, ttl);
                         return Ok(FetchedData {
                             title: page.title.clone(),
@@ -1065,7 +1105,11 @@ impl Engine {
                         return Err("page yielded no readable text (script-heavy/SPA page?). SearchSpool does not render JavaScript.".into());
                     }
                     if !fetched.cache_no_store() {
-                        let ttl = fetched.cache_max_age().map(|m| m.min(page_ttl_cfg)).unwrap_or(page_ttl_cfg);
+                        let ttl = if fetched.cache_no_cache() {
+                            0
+                        } else {
+                            fetched.cache_max_age().map(|m| m.min(page_ttl_cfg)).unwrap_or(page_ttl_cfg)
+                        };
                         let raw_body = fetched.body.clone();
                         let put_cache = cache.clone();
                         let f_url = final_url.clone();
@@ -1074,6 +1118,7 @@ impl Engine {
                         let f_text = text.clone();
                         let etag = fetched.etag.clone();
                         let lm = fetched.last_modified.clone();
+                        let f_vary = fetched.vary.clone();
                         // DB write (zstd + transaction) off the reactor.
                         // AWAITED to completion (SQLite busy_timeout bounds
                         // it): the flight entry is released only after the
@@ -1081,7 +1126,7 @@ impl Engine {
                         // while a write is still queued (review MEDIUM-4B).
                         let req_canon = fetch_canon.clone();
                         let join = tokio::task::spawn_blocking(move || {
-                            put_cache.put_page_full(&crate::cache::PagePut { url: &f_url, canonical: &f_canon, title: &f_title, text: &f_text, raw: &raw_body, ttl_secs: ttl, etag: etag.as_deref(), last_modified: lm.as_deref(), provider: "web_fetch", policy_fp: &leader_policy });
+                            put_cache.put_page_full(&crate::cache::PagePut { url: &f_url, canonical: &f_canon, title: &f_title, text: &f_text, raw: &raw_body, ttl_secs: ttl, etag: etag.as_deref(), last_modified: lm.as_deref(), provider: "web_fetch", policy_fp: &leader_policy, vary: f_vary.as_deref() });
                             if f_canon != req_canon {
                                 put_cache.put_alias(&req_canon, &f_canon);
                             } else {
@@ -1316,6 +1361,36 @@ mod tests {
             out.chars().take(200).collect::<String>()
         );
     }
+    #[test]
+    fn fingerprint_reflects_endpoints_and_config_not_secrets() {
+        let mk = |searxng: &str, brave: Option<&str>, fast_ms: u64| {
+            let cfg = Config {
+                searxng_urls: vec![searxng.into()],
+                brave_api_key: brave.map(|s| s.to_string()),
+                backend_timeout_fast_ms: fast_ms,
+                ..Default::default()
+            };
+            Engine::build_in_memory(cfg)
+                .unwrap()
+                .backend_fingerprint
+                .clone()
+        };
+        let a = mk("http://a.invalid", Some("secret-key-1"), 2500);
+        let b = mk("http://b.invalid", Some("secret-key-1"), 2500);
+        let key_only = mk("http://a.invalid", Some("secret-key-2"), 2500);
+        let slower = mk("http://a.invalid", Some("secret-key-1"), 9000);
+        assert_ne!(a, b, "different endpoint must change fingerprint");
+        assert_eq!(
+            a, key_only,
+            "rotating the API key value must NOT change fingerprint"
+        );
+        assert_ne!(a, slower, "search timeout config must change fingerprint");
+        assert!(
+            !a.contains("secret"),
+            "fingerprint must never contain secret material"
+        );
+    }
+
     #[test]
     fn adaptive_order_prefers_successful_fast_backend_serialized_last() {
         let cfg = Config {

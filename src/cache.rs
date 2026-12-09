@@ -56,6 +56,7 @@ pub struct CachedPage {
     /// Security-policy fingerprint at fetch time; mismatched rows are
     /// never served (see policy_fingerprint). Empty = legacy (refused).
     pub policy_fp: String,
+    pub vary: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -103,6 +104,7 @@ fn migrate_pages_schema(conn: &Connection) -> Result<()> {
             "policy_fp",
             "ALTER TABLE pages ADD COLUMN policy_fp TEXT NOT NULL DEFAULT ''",
         ),
+        ("vary", "ALTER TABLE pages ADD COLUMN vary TEXT"),
     ] {
         if !cols.iter().any(|c| c == name) {
             conn.execute(ddl, [])?;
@@ -123,6 +125,7 @@ pub struct PagePut<'a> {
     pub last_modified: Option<&'a str>,
     pub provider: &'a str,
     pub policy_fp: &'a str,
+    pub vary: Option<&'a str>,
 }
 
 type PageRow = (
@@ -135,6 +138,7 @@ type PageRow = (
     Option<String>,
     String,
     String,
+    Option<String>,
 );
 
 /// Fingerprint of the fetch security posture. Pages stamped with a
@@ -212,7 +216,7 @@ impl SearchCache {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(
             "CREATE TABLE pages(canonical TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL,
-                text_zstd BLOB NOT NULL, raw_hash BLOB NOT NULL, fetched_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, etag TEXT, last_modified TEXT, provider TEXT NOT NULL DEFAULT 'web_fetch', policy_fp TEXT NOT NULL DEFAULT '');
+                text_zstd BLOB NOT NULL, raw_hash BLOB NOT NULL, fetched_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, etag TEXT, last_modified TEXT, provider TEXT NOT NULL DEFAULT 'web_fetch', policy_fp TEXT NOT NULL DEFAULT '', vary TEXT);
              CREATE TABLE searches(query_key TEXT PRIMARY KEY, results_zstd BLOB NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
              CREATE VIRTUAL TABLE pages_fts USING fts5(canonical UNINDEXED, title, text, tokenize='trigram'); CREATE TABLE aliases(requested TEXT PRIMARY KEY, final TEXT NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
@@ -289,8 +293,18 @@ impl SearchCache {
     }
 
     fn row_to_page(&self, canonical: &str, row: PageRow) -> Option<std::sync::Arc<CachedPage>> {
-        let (url, title, blob, fetched_at, expires_at, etag, last_modified, provider, policy_fp) =
-            row;
+        let (
+            url,
+            title,
+            blob,
+            fetched_at,
+            expires_at,
+            etag,
+            last_modified,
+            provider,
+            policy_fp,
+            vary,
+        ) = row;
         let text = String::from_utf8(zstd_decompress(&blob).ok()?).ok()?;
         Some(std::sync::Arc::new(CachedPage {
             url,
@@ -303,6 +317,7 @@ impl SearchCache {
             last_modified,
             provider,
             policy_fp,
+            vary,
         }))
     }
 
@@ -314,9 +329,9 @@ impl SearchCache {
         let row = {
             let conn = self.db.lock().ok()?;
             let sql = if only_fresh {
-                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp FROM pages WHERE canonical=?1 AND expires_at>?2"
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary FROM pages WHERE canonical=?1 AND expires_at>?2"
             } else {
-                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp FROM pages WHERE canonical=?1"
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary FROM pages WHERE canonical=?1"
             };
             let get = |r: &rusqlite::Row| -> rusqlite::Result<PageRow> {
                 Ok((
@@ -330,6 +345,7 @@ impl SearchCache {
                     r.get::<_, Option<String>>(7)?
                         .unwrap_or_else(|| "web_fetch".to_string()),
                     r.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                    r.get(9)?,
                 ))
             };
             if only_fresh {
@@ -376,14 +392,15 @@ impl SearchCache {
         canonical: &str,
         etag: Option<&str>,
         last_modified: Option<&str>,
+        vary: Option<&str>,
     ) {
-        if etag.is_none() && last_modified.is_none() {
+        if etag.is_none() && last_modified.is_none() && vary.is_none() {
             return;
         }
         if let Ok(conn) = self.db.lock() {
             let _ = conn.execute(
-                "UPDATE pages SET etag=COALESCE(?2,etag), last_modified=COALESCE(?3,last_modified) WHERE canonical=?1",
-                params![canonical, etag, last_modified],
+                "UPDATE pages SET etag=COALESCE(?2,etag), last_modified=COALESCE(?3,last_modified), vary=COALESCE(?4,vary) WHERE canonical=?1",
+                params![canonical, etag, last_modified, vary],
             );
         }
     }
@@ -565,11 +582,24 @@ impl SearchCache {
             last_modified: None,
             provider: "web_fetch",
             policy_fp: "", // legacy wrapper: engine passes the real fingerprint
+            vary: None,
         });
     }
 
     pub fn put_page_full(&self, page: &PagePut<'_>) {
-        let (url, canonical, title, text, raw, ttl_secs, etag, last_modified, provider, policy_fp) = (
+        let (
+            url,
+            canonical,
+            title,
+            text,
+            raw,
+            ttl_secs,
+            etag,
+            last_modified,
+            provider,
+            policy_fp,
+            vary,
+        ) = (
             page.url,
             page.canonical,
             page.title,
@@ -580,6 +610,7 @@ impl SearchCache {
             page.last_modified,
             page.provider,
             page.policy_fp,
+            page.vary,
         );
         let raw_hash = blake3::hash(raw).as_bytes().to_vec();
         let Ok(comp) = zstd_compress(text.as_bytes()) else {
@@ -596,8 +627,8 @@ impl SearchCache {
                 .unwrap_or(false);
             if same {
                 let _ = conn.execute(
-                    "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6, policy_fp=?7 WHERE canonical=?3",
-                    params![now, now + ttl_secs, canonical, etag, last_modified, provider, policy_fp],
+                    "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6, policy_fp=?7, vary=COALESCE(?8,vary) WHERE canonical=?3",
+                    params![now, now + ttl_secs, canonical, etag, last_modified, provider, policy_fp, vary],
                 );
                 // Release the DB lock BEFORE re-reading the row (the mutex
                 // is not reentrant — querying under the held lock deadlocks).
@@ -621,8 +652,8 @@ impl SearchCache {
                 let tx = tx;
                 let mut failed = false;
                 if let Err(e) = tx.execute(
-                    "INSERT OR REPLACE INTO pages(canonical,url,title,text_zstd,raw_hash,fetched_at,expires_at,etag,last_modified,provider,policy_fp) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                    params![canonical, url, title, comp, raw_hash, now, now + ttl_secs, etag, last_modified, provider, policy_fp],
+                    "INSERT OR REPLACE INTO pages(canonical,url,title,text_zstd,raw_hash,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                    params![canonical, url, title, comp, raw_hash, now, now + ttl_secs, etag, last_modified, provider, policy_fp, vary],
                 ) {
                     tracing::warn!("page cache INSERT failed: {e}");
                     failed = true;
@@ -665,6 +696,7 @@ impl SearchCache {
                     last_modified: last_modified.map(|s| s.to_string()),
                     provider: provider.to_string(),
                     policy_fp: policy_fp.to_string(),
+                    vary: vary.map(|s| s.to_string()),
                 }),
                 now + ttl_secs,
             ),

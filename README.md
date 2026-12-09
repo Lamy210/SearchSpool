@@ -172,7 +172,7 @@ random delimiter. Details and honest residual risks: `docs/security.md`,
 
 ## Status
 
-Pre-1.0 PoC (v0.1.0). 48 automated tests pass; offline bench and MCP
+Pre-1.0 PoC (v0.1.0). 60 automated tests pass; offline bench and MCP
 stdio/HTTP smoke tests measured (see `docs/benchmark.md`). Not yet measured:
 live fast-search P95 against a real SearXNG instance, 24 h soak, golden-set
 web nDCG (roadmap P1).

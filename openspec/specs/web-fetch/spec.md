@@ -89,3 +89,19 @@ URL canonicalizes to the row key (else evict and refetch) and SHALL
 re-run full policy checks (literal validation, DNS re-resolution
 refusing any non-public answer, robots) on both the requested and the
 stored final URL.
+
+### Requirement: 304 and Vary contract
+
+A 304 carrying `Cache-Control: no-store` SHALL purge the stored copy
+and MUST NOT serve it. `no-cache` SHALL force revalidation before use
+(zero TTL). New validators/`Vary` on a 304 SHALL update the stored row.
+Responses with `Vary: *` SHALL never be served from cache nor
+revalidated conditionally.
+
+### Requirement: RFC 9309 robots outcomes
+
+Robots fetch outcomes SHALL follow RFC 9309 §2.3.1: 2xx parsed/cached;
+4xx unavailable -> allow-all (404 cached definitive, 429 uncached);
+5xx/network unreachable -> complete disallow (5xx cached briefly,
+transport errors for that call only). Documented deviations are limited
+to cache durations (ADR-0010).

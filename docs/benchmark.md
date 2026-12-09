@@ -22,7 +22,7 @@ Live checks (manual, dated, recorded here): MCP stdio smoke
 evil-Host → 403, live `web_fetch` of example.com, live opt-in DDG
 search attempt.
 
-## Results — 2026-12-10, macOS ARM64, release (thin LTO), Rust 1.96.1
+## Results — 2026-12-11, macOS ARM64, release (thin LTO), Rust 1.96.1
 
 ```
 $ searchspool bench        # 3 consecutive runs, medians/ranges shown
@@ -33,11 +33,11 @@ cache_search_ms:   p50=0.003 p95=0.004 (n=200)        # L1, stable across runs
 cache_page_cold_l2_ms: p50=0.009 p95=0.012-0.038 (n=50/run, L1 invalidated/read)
 batch30_cache_ms=0.1-0.2 ok=30/30 · batch30_distinct_cache_ms=0.1 ok=30/30
 ja_extraction: raw=172 extracted=126 highlights=87 retained=true
-synthetic_ndcg@10: single_backend=0.591 rrf_fused=0.691 ratio=1.169
+synthetic_ndcg@10: single_backend=0.436 rrf_fused=0.887 ratio=2.032 (4 synthetic cases: en-docs/ja-docs/github/versioned)
 fts_search_ms=0.17-0.24 hits=1
 cache_stats: pages=1 searches=31 db_bytes=49152
 binary: 11 MB · idle RSS ~10 MB (ps, stdio, no backends) · --version 0.011 s
-tests: 41 unit + 14 integration (mock SearXNG/HTTP server) — all pass
+tests: 43 unit + 17 integration (mock SearXNG/HTTP server) — all pass
        cargo audit: clean (313+ deps scanned, 2026-12-10)
        clippy -D warnings clean (both feature sets); cargo fmt clean
 tools/list total definitions: 2,866 chars (measured via tools/list)

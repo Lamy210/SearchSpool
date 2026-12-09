@@ -88,3 +88,11 @@ SHALL be clamped (search <= 8000, fetch <= 12000).
 
 Search cache keys SHALL include a fingerprint of the configured backend
 set so results are never served across backend configurations.
+
+### Requirement: Policy fingerprint in search cache keys
+
+Search cache keys SHALL include the fetch policy fingerprint and the
+provider fingerprint (backend endpoints, search timeouts, cache schema
+version; never secret values). Cached results fused from pages fetched
+under a different policy SHALL NOT be served after reopening the same
+database under a new policy.

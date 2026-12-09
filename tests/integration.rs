@@ -12,6 +12,8 @@ struct MockServer {
     page_hits: Arc<AtomicUsize>,
     robots_hits: Arc<AtomicUsize>,
     nostore_hits: Arc<AtomicUsize>,
+    vary_hits: Arc<AtomicUsize>,
+    etag304_hits: Arc<AtomicUsize>,
 }
 
 async fn start_mock() -> MockServer {
@@ -21,10 +23,14 @@ async fn start_mock() -> MockServer {
     let page_hits = Arc::new(AtomicUsize::new(0));
     let robots_hits = Arc::new(AtomicUsize::new(0));
     let nostore_hits = Arc::new(AtomicUsize::new(0));
+    let vary_hits = Arc::new(AtomicUsize::new(0));
+    let etag304_hits = Arc::new(AtomicUsize::new(0));
     let hits = search_hits.clone();
     let phits = page_hits.clone();
     let rhits = robots_hits.clone();
     let nhits = nostore_hits.clone();
+    let vary_hits_c = vary_hits.clone();
+    let etag304_hits_c = etag304_hits.clone();
     tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
@@ -34,6 +40,8 @@ async fn start_mock() -> MockServer {
             let phits = phits.clone();
             let rhits = rhits.clone();
             let nhits = nhits.clone();
+            let vh = vary_hits_c.clone();
+            let eh = etag304_hits_c.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
@@ -62,6 +70,16 @@ async fn start_mock() -> MockServer {
                 } else if path.starts_with("/echo") {
                     let body = format!("<html><head><title>Echo</title></head><body><article><p>ECHO:{path} and more text for extraction purposes here</p></article></body></html>");
                     ("200 OK", "text/html", body)
+                } else if path.starts_with("/vary") {
+                    vh.fetch_add(1, Ordering::SeqCst);
+                    ("200 OK", "text/html", page_html())
+                } else if path.starts_with("/etag304ns") {
+                    if req.to_ascii_lowercase().contains("if-none-match") {
+                        eh.fetch_add(1, Ordering::SeqCst);
+                        ("304 Not Modified", "text/html", String::new())
+                    } else {
+                        ("200 OK", "text/html", page_html())
+                    }
                 } else if path.starts_with("/etag") {
                     if req.to_ascii_lowercase().contains("if-none-match") {
                         ("304 Not Modified", "text/html", String::new())
@@ -86,6 +104,10 @@ async fn start_mock() -> MockServer {
                 };
                 let extra = if path.starts_with("/redir") {
                     "Location: /page\r\n"
+                } else if path.starts_with("/vary") {
+                    "Vary: *\r\nETag: \"vv1\"\r\n"
+                } else if path.starts_with("/etag304ns") {
+                    "ETag: \"v1\"\r\nCache-Control: no-store\r\n"
                 } else if path.starts_with("/etag") {
                     "ETag: \"v1\"\r\nCache-Control: max-age=3600\r\n"
                 } else if path.starts_with("/nostore") {
@@ -104,6 +126,8 @@ async fn start_mock() -> MockServer {
         page_hits,
         robots_hits,
         nostore_hits,
+        vary_hits,
+        etag304_hits,
     }
 }
 
@@ -298,6 +322,7 @@ async fn conditional_get_revalidates_expired_cache() {
         last_modified: None,
         provider: "web_fetch",
         policy_fp: &fp,
+        vary: None,
     });
     let out = engine
         .web_fetch(&url, None, Some(1000), None)
@@ -532,6 +557,7 @@ async fn policy_mismatched_cache_rows_are_never_served() {
         last_modified: None,
         provider: "web_fetch",
         policy_fp: "bogus-policy-from-lax-era",
+        vary: None,
     });
     let out = engine
         .web_fetch(&url, None, Some(1000), None)
@@ -545,6 +571,165 @@ async fn policy_mismatched_cache_rows_are_never_served() {
     assert!(
         out.text.contains("Tokio is an asynchronous runtime"),
         "must have refetched: {}",
+        out.text
+    );
+    assert!(!out.from_cache);
+}
+
+#[tokio::test]
+async fn search_cache_and_fts_respect_policy_change_same_db() {
+    // P0 regression: reopening the SAME cache DB under a different fetch
+    // policy must not serve search-cache hits or FTS snippets stamped
+    // under the old policy.
+    let mock = start_mock().await;
+    let dir = std::env::temp_dir().join(format!("searchspool-policy-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mk_cfg = |respect: bool| {
+        let mut c = test_cfg(&mock);
+        c.respect_robots = respect;
+        c.cache_dir = dir.clone();
+        c
+    };
+    let fp_a = searchspool::cache::policy_fingerprint(&mk_cfg(true));
+    // Engine A (policy: respect_robots=true): seed a page + run a search.
+    {
+        let engine = Engine::build(mk_cfg(true)).unwrap();
+        let url = format!("{}/page", mock.base);
+        let canon = searchspool::urlutil::fetch_key(&url);
+        engine.cache().put_page_full(&searchspool::cache::PagePut {
+            url: &url,
+            canonical: &canon,
+            title: "SeededPolicy",
+            text: "POLICYGLYPH tokio async page body text",
+            raw: b"seed",
+            ttl_secs: 3600,
+            etag: None,
+            last_modified: None,
+            provider: "web_fetch",
+            policy_fp: &fp_a,
+            vary: None,
+        });
+        let out = engine
+            .web_search(
+                "tokio async",
+                Some(8),
+                Category::General,
+                None,
+                Mode::Deep,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!out.cache_hit);
+        assert!(
+            out.text.contains("POLICYGLYPH"),
+            "policy A fuses local FTS snippet: {}",
+            out.text
+        );
+        assert_eq!(mock.search_hits.load(Ordering::SeqCst), 1);
+    }
+    // Engine B (policy: respect_robots=false) on the SAME db dir:
+    // search-cache key differs (no hit) and FTS snippet is refused.
+    {
+        let engine = Engine::build(mk_cfg(false)).unwrap();
+        let out = engine
+            .web_search(
+                "tokio async",
+                Some(8),
+                Category::General,
+                None,
+                Mode::Deep,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out.cache_hit,
+            "search cache must miss under a different policy fingerprint"
+        );
+        assert_eq!(
+            mock.search_hits.load(Ordering::SeqCst),
+            2,
+            "backend must be re-queried"
+        );
+        // FTS fusion is exercised via a distinctive term only in the seeded page:
+        let out2 = engine
+            .web_search(
+                "POLICYGLYPH",
+                Some(8),
+                Category::General,
+                None,
+                Mode::Deep,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out2.text.contains("POLICYGLYPH tokio async page body"),
+            "old-policy FTS snippet must not fuse under new policy: {}",
+            out2.text
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn vary_star_is_never_served_from_cache() {
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let url = format!("{}/vary", mock.base);
+    let o1 = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    let o2 = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(
+        !o1.from_cache && !o2.from_cache,
+        "Vary: * must never be served from cache"
+    );
+    assert_eq!(mock.vary_hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn no_store_on_304_purges_cached_copy() {
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let url = format!("{}/etag304ns", mock.base);
+    let canon = searchspool::urlutil::fetch_key(&url);
+    let fp = searchspool::cache::policy_fingerprint(&engine.cfg);
+    engine.cache().put_page_full(&searchspool::cache::PagePut {
+        url: &url,
+        canonical: &canon,
+        title: "Seeded",
+        text: "SEEDED-304NS tokio runtime",
+        raw: b"seed",
+        ttl_secs: -3600,
+        etag: Some("\"v1\""),
+        last_modified: None,
+        provider: "web_fetch",
+        policy_fp: &fp,
+        vary: None,
+    });
+    let err = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("no-store"), "err: {err}");
+    assert_eq!(mock.etag304_hits.load(Ordering::SeqCst), 1);
+    // Purged: next fetch is unconditional and succeeds with the live body.
+    let out = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(
+        out.text.contains("Tokio is an asynchronous runtime"),
+        "{}",
         out.text
     );
     assert!(!out.from_cache);

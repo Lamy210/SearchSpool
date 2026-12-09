@@ -14,12 +14,22 @@ pub struct Fetched {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub cache_control: Option<String>,
+    pub vary: Option<String>,
     /// True when the server answered 304 to a conditional request
     /// (body is empty; caller should serve its cached copy).
     pub not_modified: bool,
 }
 
 impl Fetched {
+    pub fn cache_no_cache(&self) -> bool {
+        self.cache_control
+            .as_deref()
+            .map(|cc| {
+                cc.split(',')
+                    .any(|d| d.trim().eq_ignore_ascii_case("no-cache"))
+            })
+            .unwrap_or(false)
+    }
     pub fn cache_no_store(&self) -> bool {
         self.cache_control
             .as_deref()
@@ -42,6 +52,7 @@ impl Fetched {
         }
         None
     }
+    #[allow(clippy::too_many_arguments)]
     fn new(
         final_url: String,
         body: Vec<u8>,
@@ -50,6 +61,7 @@ impl Fetched {
         etag: Option<String>,
         last_modified: Option<String>,
         cache_control: Option<String>,
+        vary: Option<String>,
     ) -> Self {
         Self {
             final_url,
@@ -59,6 +71,7 @@ impl Fetched {
             etag,
             last_modified,
             cache_control,
+            vary,
             not_modified: false,
         }
     }
@@ -115,6 +128,37 @@ fn is_blocked_v4(v4: std::net::Ipv4Addr) -> bool {
         || (o[0] == 203 && o[1] == 0 && o[2] == 113) // TEST-NET-3
         || (o[0] == 240) // reserved (incl. 255.255.255.255 handled above)
         || o[0] == 0 // 0.0.0.0/8 "this host"
+}
+
+/// RFC 9309 access-result mapping for a robots.txt fetch:
+/// (rules, cache TTL secs if cacheable).
+/// 2xx -> parsed rules (3600s); 404/other-4xx unavailable -> allow-all
+/// (404 cached, 429 uncached transient); 401/403 are 4xx under RFC 9309
+/// 2.3.1.3 ("MAY access any") so they follow the 4xx arm — NOTE this
+/// supersedes our earlier Google-style 401/403-disallow choice;
+/// 5xx/network unreachable (2.3.1.4) -> complete disallow (5xx cached
+/// 300s, transport errors this-call only, uncached).
+fn robots_outcome(res: &Result<Fetched, String>) -> (RobotsRules, Option<u64>) {
+    match res {
+        Ok(f) if !f.not_modified => (parse_robots(&String::from_utf8_lossy(&f.body)), Some(3600)),
+        Ok(_) => (RobotsRules::default(), None),
+        Err(e) if e == "upstream HTTP 429" => (RobotsRules::default(), None),
+        Err(e) if e.starts_with("upstream HTTP 4") => (RobotsRules::default(), Some(3600)),
+        Err(e) if e.starts_with("upstream HTTP 5") => (
+            RobotsRules {
+                disallow: vec!["/".to_string()],
+                allow: vec![],
+            },
+            Some(300),
+        ),
+        Err(_) => (
+            RobotsRules {
+                disallow: vec!["/".to_string()],
+                allow: vec![],
+            },
+            None,
+        ),
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -317,7 +361,7 @@ pub fn decode_body(bytes: &[u8], content_type: &str) -> String {
 
 pub struct Fetcher {
     cfg: Config,
-    robots_cache: Mutex<HashMap<String, (RobotsRules, std::time::Instant)>>,
+    robots_cache: Mutex<HashMap<String, (RobotsRules, std::time::Instant, u64)>>,
     /// reqwest Client pool keyed by (host, validated SocketAddr): reuses
     /// connections per pinned origin while preserving SSRF pinning (the
     /// resolver pin is per-client via `resolve(host, addr)`).
@@ -535,6 +579,7 @@ impl Fetcher {
                 let etag = header_opt(&resp, reqwest::header::ETAG);
                 let last_modified = header_opt(&resp, reqwest::header::LAST_MODIFIED);
                 let cache_control = header_opt(&resp, reqwest::header::CACHE_CONTROL);
+                let vary = header_opt(&resp, reqwest::header::VARY);
                 let mut f = Fetched::new(
                     current.to_string(),
                     Vec::new(),
@@ -543,6 +588,7 @@ impl Fetcher {
                     etag,
                     last_modified,
                     cache_control,
+                    vary,
                 );
                 f.not_modified = true;
                 return Ok(f);
@@ -569,6 +615,7 @@ impl Fetcher {
             let etag = header_opt(&resp, reqwest::header::ETAG);
             let last_modified = header_opt(&resp, reqwest::header::LAST_MODIFIED);
             let cache_control = header_opt(&resp, reqwest::header::CACHE_CONTROL);
+            let vary = header_opt(&resp, reqwest::header::VARY);
             let ctype = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -614,6 +661,7 @@ impl Fetcher {
                 etag,
                 last_modified,
                 cache_control,
+                vary,
             ));
         }
         Err("too many redirects".into())
@@ -638,8 +686,8 @@ impl Fetcher {
         );
         {
             let mut cache = self.robots_cache.lock().unwrap();
-            if let Some((rules, fetched_at)) = cache.get(&origin) {
-                if fetched_at.elapsed() < Duration::from_secs(3600) {
+            if let Some((rules, fetched_at, ttl)) = cache.get(&origin) {
+                if fetched_at.elapsed() < Duration::from_secs(*ttl) {
                     return rules.is_allowed(url.path());
                 }
                 cache.remove(&origin);
@@ -677,8 +725,8 @@ impl Fetcher {
         // Re-check cache as leader (LOW-7 race window).
         {
             let cache = self.robots_cache.lock().unwrap();
-            if let Some((rules, fetched_at)) = cache.get(&origin) {
-                if fetched_at.elapsed() < Duration::from_secs(3600) {
+            if let Some((rules, fetched_at, ttl)) = cache.get(&origin) {
+                if fetched_at.elapsed() < Duration::from_secs(*ttl) {
                     let allowed = rules.is_allowed(url.path());
                     let rules = rules.clone();
                     drop(cache);
@@ -694,45 +742,23 @@ impl Fetcher {
         // CALLER's, so nested fetches cannot extend it.
         let robots_url = format!("{origin}/robots.txt");
         let robots_deadline = deadline.min(std::time::Instant::now() + Duration::from_secs(5));
-        // Only DEFINITIVE outcomes are cached (MEDIUM-3): transient failures
-        // allow-all for this call but are not cached for an hour.
-        let (parsed, cacheable) = match Box::pin(self.fetch_inner(
-            &robots_url,
-            512 * 1024,
-            false,
-            Some(robots_deadline),
-            None,
-        ))
-        .await
-        {
-            Ok(f) if !f.not_modified => (parse_robots(&String::from_utf8_lossy(&f.body)), true),
-            // RFC 9309 outcomes: 404 = definitive allow-all; 401/403 and
-            // 5xx = assume complete disallow (cached; 5xx may over-block
-            // transiently for the cache TTL — documented tradeoff).
-            // Other transport errors fail open for this call, uncached.
-            Err(e) if e == "upstream HTTP 404" => (RobotsRules::default(), true),
-            Err(e)
-                if e == "upstream HTTP 401"
-                    || e == "upstream HTTP 403"
-                    || e.starts_with("upstream HTTP 5") =>
-            {
-                (
-                    RobotsRules {
-                        disallow: vec!["/".to_string()],
-                        allow: vec![],
-                    },
-                    true,
-                )
-            }
-            _ => (RobotsRules::default(), false),
-        };
+        // RFC 9309 outcome mapping (see robots_outcome): definitive
+        // outcomes are cached with their TTL; unreachable (transport
+        // errors) assumes complete disallow for THIS call only, uncached.
+        let res =
+            Box::pin(self.fetch_inner(&robots_url, 512 * 1024, false, Some(robots_deadline), None))
+                .await;
+        let (parsed, ttl) = robots_outcome(&res);
         let allowed = parsed.is_allowed(url.path());
-        if cacheable {
+        if let Some(ttl_secs) = ttl {
             let mut cache = self.robots_cache.lock().unwrap();
             if cache.len() >= 256 {
                 cache.clear();
             }
-            cache.insert(origin, (parsed.clone(), std::time::Instant::now()));
+            cache.insert(
+                origin,
+                (parsed.clone(), std::time::Instant::now(), ttl_secs),
+            );
         }
         guard.finish(parsed);
         allowed
@@ -820,6 +846,46 @@ mod tests {
         );
         assert!(is_blocked_ip("::ffff:10.0.0.1".parse().unwrap()));
     }
+    #[test]
+    fn robots_outcome_rfc_mapping() {
+        let ok = |txt: &str| {
+            Ok(Fetched::new(
+                "https://e.example/robots.txt".into(),
+                txt.as_bytes().to_vec(),
+                "text/plain".into(),
+                false,
+                None,
+                None,
+                None,
+                None,
+            ))
+        };
+        // 200 parsed + cached 1h
+        let (rules, ttl) = robots_outcome(&ok("User-agent: *\nDisallow: /x\n"));
+        assert_eq!(ttl, Some(3600));
+        assert!(!rules.is_allowed("/x"));
+        // 404 definitive allow-all, cached
+        let (rules, ttl) = robots_outcome(&Err("upstream HTTP 404".to_string()));
+        assert_eq!(ttl, Some(3600));
+        assert!(rules.is_allowed("/anything"));
+        // Other 4xx (incl 401/403): RFC 9309 unavailable -> allow-all, cached
+        let (rules, ttl) = robots_outcome(&Err("upstream HTTP 403".to_string()));
+        assert_eq!(ttl, Some(3600));
+        assert!(rules.is_allowed("/anything"));
+        // 429 transient: allow now, NOT cached
+        let (rules, ttl) = robots_outcome(&Err("upstream HTTP 429".to_string()));
+        assert_eq!(ttl, None);
+        assert!(rules.is_allowed("/anything"));
+        // 5xx unreachable: complete disallow, short cache
+        let (rules, ttl) = robots_outcome(&Err("upstream HTTP 503".to_string()));
+        assert_eq!(ttl, Some(300));
+        assert!(!rules.is_allowed("/anything"));
+        // Network/timeout unreachable: complete disallow, never cached
+        let (rules, ttl) = robots_outcome(&Err("upstream timeout".to_string()));
+        assert_eq!(ttl, None);
+        assert!(!rules.is_allowed("/anything"));
+    }
+
     #[test]
     fn robots_longest_match() {
         let r = parse_robots("User-agent: *\nDisallow: /private/\nAllow: /private/public.html\n");

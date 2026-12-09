@@ -66,6 +66,7 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
     type Case = (
         &'static str,
         Category,
+        Option<&'static str>,
         Vec<(String, i64)>,
         Vec<String>,
         Vec<String>,
@@ -74,6 +75,7 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
         (
             "tokio async runtime",
             Category::Docs,
+            None,
             vec![
                 ("https://docs.rs/tokio".into(), 3),
                 ("https://tokio.rs/docs".into(), 3),
@@ -100,6 +102,7 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
         (
             "Rust 非同期処理 Tokio",
             Category::Docs,
+            None,
             vec![
                 ("https://docs.rs/ja/tokio".into(), 3),
                 ("https://example.jp/rust-async".into(), 3),
@@ -121,6 +124,7 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
         (
             "tokio runtime github",
             Category::Github,
+            None,
             vec![
                 ("https://github.com/tokio-rs/tokio".into(), 3),
                 ("https://github.com/tokio-rs/tokio/issues".into(), 2),
@@ -140,6 +144,7 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
         (
             "tokio 1.75 migration",
             Category::Docs,
+            Some("1.75"),
             vec![
                 ("https://docs.rs/tokio/1.75/migrate".into(), 3),
                 ("https://tokio.rs/migrate-1.75".into(), 3),
@@ -159,7 +164,7 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
     ];
     let mut sum_base = 0.0;
     let mut sum_fused = 0.0;
-    for (query, category, docs, list_a_urls, list_b_urls) in &cases {
+    for (query, category, doc_version, docs, list_a_urls, list_b_urls) in &cases {
         let rel: HashMap<String, i64> = docs.iter().cloned().collect();
         let mk = |urls: &[String], src: &str| -> Vec<SearchResult> {
             urls.iter()
@@ -169,7 +174,7 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
         let a = mk(list_a_urls, "A");
         let b = mk(list_b_urls, "B");
         let base = ndcg_at_10(&a.iter().map(|r| r.url.clone()).collect::<Vec<_>>(), &rel);
-        let fused = rank::rank_results_for_query_version(&[a, b], *category, query, None);
+        let fused = rank::rank_results_for_query_version(&[a, b], *category, query, *doc_version);
         let fused_urls: Vec<String> = fused.iter().map(|r| r.url.clone()).collect();
         sum_base += base;
         sum_fused += ndcg_at_10(&fused_urls, &rel);

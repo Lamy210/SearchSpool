@@ -19,7 +19,7 @@ the first-party successor to attest-build-provenance).
 
 - **SBOM**: `cargo-cyclonedx` pinned (0.5.10, `--locked` install in the
   publish job only), CycloneDX JSON spec 1.5, `--target all`.
-  Verified locally: 305 components, dev-dependencies excluded.
+  Verified locally: 313 components (with `--all-features`), dev-dependencies excluded.
 - **Checksums**: `SHA256SUMS` over binaries + SBOM, generated in the
   single publish job (one publisher per release).
 - **Provenance**: `actions/attest` (SHA-pinned `1e69f48… # v4`) with

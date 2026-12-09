@@ -634,10 +634,11 @@ impl Engine {
                             &self.hex_backend,
                             &self.pypi_backend,
                             &self.osv_backend,
-                        ] {
-                            if let Some(b) = b {
-                                parallel_all.push(b.clone());
-                            }
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            parallel_all.push(b.clone());
                         }
                     }
                     _ => {}

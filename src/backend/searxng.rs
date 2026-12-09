@@ -45,6 +45,52 @@ impl SearXngBackend {
     }
 }
 
+/// Some engines (brave) emit instance-relative redirector links
+/// (`http:///go/v1/...` with an empty host, or `/go/...`). Resolve them
+/// against the configured instance base so agents get a usable URL
+/// (the instance 302s to the real target, which web_fetch follows).
+fn absolutize(base: &str, url: &str) -> String {
+    let base_url = format!("{}/", base.trim_end_matches('/'));
+    let Ok(b) = url::Url::parse(&base_url) else {
+        return url.to_string();
+    };
+    // Empty-host redirector links ("http:///go/v1/...") parse with host
+    // "go" in the url crate — detect the triple-slash form textually.
+    if url.starts_with("http:///") || url.starts_with("https:///") {
+        if let Some(pos) = url.find("/go/") {
+            return b
+                .join(&url[pos..])
+                .map(|j| j.to_string())
+                .unwrap_or_else(|_| url.to_string());
+        }
+    }
+    if let Ok(u) = url::Url::parse(url) {
+        if u.host_str().map(|h| !h.is_empty()).unwrap_or(false) {
+            return url.to_string();
+        }
+        return b
+            .join(u.path())
+            .map(|j| j.to_string())
+            .unwrap_or_else(|_| url.to_string());
+    }
+    // Parse failure: typically an empty-host absolute URL like
+    // "http:///go/v1/..." from brave-engine redirector links.
+    if let Some(pos) = url.find(":///") {
+        let path = &url[pos + 3..];
+        return b
+            .join(path)
+            .map(|j| j.to_string())
+            .unwrap_or_else(|_| url.to_string());
+    }
+    if url.starts_with('/') {
+        return b
+            .join(url)
+            .map(|j| j.to_string())
+            .unwrap_or_else(|_| url.to_string());
+    }
+    url.to_string()
+}
+
 impl SearchBackend for SearXngBackend {
     fn name(&self) -> &str {
         &self.name
@@ -85,7 +131,8 @@ impl SearchBackend for SearXngBackend {
                 .into_iter()
                 .filter(|h| !h.url.is_empty())
                 .map(|h| {
-                    let mut r = SearchResult::new(h.url, h.title, h.content, "searxng");
+                    let url = absolutize(&self.base_url, &h.url);
+                    let mut r = SearchResult::new(url, h.title, h.content, "searxng");
                     r.published = h.published_date;
                     r
                 })
@@ -102,6 +149,22 @@ impl SearchBackend for SearXngBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn absolutizes_relative_go_links() {
+        assert_eq!(
+            absolutize("http://127.0.0.1:18888", "http:///go/v1/abc"),
+            "http://127.0.0.1:18888/go/v1/abc"
+        );
+        assert_eq!(
+            absolutize("http://127.0.0.1:18888/", "/go/v1/xyz"),
+            "http://127.0.0.1:18888/go/v1/xyz"
+        );
+        assert_eq!(
+            absolutize("http://127.0.0.1:18888", "https://tokio.rs/docs"),
+            "https://tokio.rs/docs"
+        );
+    }
+
     #[test]
     fn parses_searxng_shape() {
         let v: SearxngResponse = serde_json::from_str(r#"{"results":[{"url":"https://example.com/a","title":"A","content":"snip","publishedDate":"2026-01-01"}]}"#).unwrap();

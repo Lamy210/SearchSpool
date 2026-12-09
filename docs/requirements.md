@@ -50,6 +50,15 @@ Unverified items are never reported as passed.
 | Shared daemon / OpenCode / distribution | 🟡 | Streamable HTTP daemon ✅ (loopback+guards); Unix-socket daemon ❌; OpenCode config+CLI snippets ✅ (README); release workflow ✅ file added, ⚠ unexecuted until first `v*` tag | HTTP smoke (evil Host 403); workflow YAML parsed | CI builds pass (stdio+http, both OS) |
 | SIMD/PGO/LTO profiling decision | ✅ decided | fat-LTO + target-cpu=native measured 3 runs vs thin-LTO default: binary −7%, bench medians indistinguishable → NOT adopted (portability). SIMD via blake3/zstd/rustls internals. PGO not attempted (no hot loops identified in profiles) | bench A/B recorded in `docs/performance.md` | A: 11.2MB; B: 10.4MB; p95s overlap |
 
+## Search Quality / Performance / Release (stacked PRs B–D)
+
+| Task | Status | Implementation | Acceptance tests | Measurement |
+|---|---|---|---|---|
+| Golden dataset 110q (en70/ja40) + runner | ✅ harness / 🟡 representative rates unverified | `tests/golden/queries.jsonl`, `bench --golden` (paced, failures counted, redirect-resolved hits) | unit: parse/hit/version scoring | Live local-SearXNG run 2026-12-11: ok=26/110 (official APIs), 84 upstream-empty failures counted; hit@10 over ok only — NOT representative (see benchmark.md) |
+| npm/Hex/PyPI/OSV registry backends | ✅ | `src/backend/{npm,hex,pypi,osv}.rs`, deep packages fan-out | unit parse tests ×4 | Live: packages queries ok=15/15 via official APIs while web engines suspended |
+| pub.dev | ❌ deferred | No official search API exists (ADR-0012); undocumented endpoint not used | — | research-verified 2026-12-10 |
+| GitHub/crates deep (existing) | ✅ | unchanged | existing tests | github ok=6/10 in golden live run |
+
 ## Functional requirements (summary)
 
 Web search with ranked/deduped/attributed results ✅ · batch search with

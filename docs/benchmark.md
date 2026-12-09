@@ -70,6 +70,21 @@ machine): they verify the E2E path, ranking output quality spot-checks
 real data — they do NOT establish WAN P95. DDG opt-in from this IP
 remains blocked (counted failure, 1.57 s to fail-fast).
 
+Golden live run (2026-12-11, same local SearXNG, paced 500 ms/query,
+redirect-resolved hits): queries=110 ok=26 errors=84 hit@10(ok)=0.115
+version_match=0/0 (versioned docs queries all failed upstream).
+Breakdown: packages 15/15 OK (official registry APIs), github 6/10,
+docs 5/70, papers 0/15. The 84 failures are upstream engine
+suspensions from this egress IP (SearXNG `unresponsive_engines`:
+duckduckgo timeout/CAPTCHA, google-cse too-many-requests; brave
+engine worked until its own throttle). These numbers therefore do
+NOT estimate search quality — they demonstrate (a) the harness works
+end-to-end with failures counted, (b) official-API deep results stay
+available while web engines are suspended, and (c) representative
+rates need unthrottled egress or a Brave API key. First paced run
+before engine suspension-config (brave-only general category +
+absolutized /go/ links) is not comparable and is not reported.
+
 Notes & honesty labels:
 
 - The extraction fixture’s boilerplate sits outside `<article>`; real

@@ -96,3 +96,21 @@ provider fingerprint (backend endpoints, search timeouts, cache schema
 version; never secret values). Cached results fused from pages fetched
 under a different policy SHALL NOT be served after reopening the same
 database under a new policy.
+
+### Requirement: Official registry backends in deep packages mode
+
+Deep searches with `packages` intent SHALL include official registry
+backends (crates.io, npm, Hex, PyPI exact lookup) alongside configured
+web backends, each behind its provider token bucket. OSV SHALL be
+queried only as an exact package(+version, ecosystem) lookup when the
+query carries an ecosystem hint, and SHALL NOT be used as free-text
+search. pub.dev SHALL NOT be queried via undocumented endpoints.
+
+### Requirement: Golden-set evaluation harness
+
+`bench --golden <path>` SHALL evaluate a JSONL query set (en/ja,
+categories, optional doc_version, expected domains) against the
+configured backends, reporting success count, hit@10 over successful
+queries, version-match rate, and latency over ALL attempts (failures
+included and counted). Redirector result URLs SHALL be resolved
+before judging hits.

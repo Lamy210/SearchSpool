@@ -29,10 +29,12 @@ is opt-in (`--load`).
 
 ### Requirement: Health endpoint
 
-`GET /healthz` SHALL return counts-only JSON (status, version, backend
-names, policy namespace prefix, headline counters, RSS) without
-requiring auth and without exposing queries, URLs, or secrets. The
-Host/Origin/token guard SHALL apply to `/mcp` only.
+`GET /healthz` SHALL be Host/Origin-guarded (no token — liveness only)
+and SHALL return counts-only JSON (status, version, backend kinds,
+headline counters) served from in-memory atomics — no DB queries, no
+process spawns, no queries/URLs/secrets/policy detail. The full
+metrics snapshot is available locally via `stats` and the
+`cache_stats` tool.
 
 ### Requirement: Doctor and setup
 

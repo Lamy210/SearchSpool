@@ -370,8 +370,15 @@ pub fn collect_service_env() -> Vec<(String, String)> {
 }
 
 fn credentialed_url(v: &str) -> bool {
+    // Userinfo OR any query/fragment (base URLs should have neither;
+    // a query can hide api_key-style secrets textually).
     url::Url::parse(v)
-        .map(|u| !u.username().is_empty() || u.password().is_some())
+        .map(|u| {
+            !u.username().is_empty()
+                || u.password().is_some()
+                || !u.query().unwrap_or("").is_empty()
+                || u.fragment().is_some()
+        })
         .unwrap_or(false)
 }
 

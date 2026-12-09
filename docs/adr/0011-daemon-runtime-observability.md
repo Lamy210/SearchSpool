@@ -40,12 +40,12 @@ doctor/setup/stats commands, and privacy-safe observability.
   L1/L2 cache hits, singleflight leaders/followers/promotions,
   per-backend ok/fail + EWMA + latency samples (p50/p95/p99 from a
   256-sample ring), rate-limit rejections, HTTP pool hits/misses/size,
-  token in/out sums, RSS via /proc or ps. No new dependencies.
+  token in/out sums, RSS via /proc or ps. One new direct dependency: `libc` (flock/pid signalling; already transitive).
 
 ## Consequences
 
 Operators can run one daemon for all local agents (the "spool") with
 observable saturation (gates, pool, flight coalescing) instead of
-guessing. Lock/pidfile races are bounded (create-new + pid-alive
-check); pid reuse after wrap could theoretically strand a stale lock
-until the pid dies again — self-healing on next start.
+guessing. Lock arbitration is kernel flock (no pid-text TOCTOU);
+stale locks self-heal (flock is free once the holder dies);
+pid reuse is guarded by cmdline identity checks before signalling.

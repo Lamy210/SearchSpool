@@ -280,10 +280,17 @@ async fn main() -> anyhow::Result<()> {
                 // (with a warning) and keep the OpenCode {env:} reference.
                 let display = match url::Url::parse(u) {
                     Ok(mut parsed) => {
-                        if !parsed.username().is_empty() || parsed.password().is_some() {
-                            eprintln!("warning: --searxng-url contains userinfo credentials; stripped for snippets — store credentials only in the server environment");
+                        let has_query = parsed.query().map(|q| !q.is_empty()).unwrap_or(false);
+                        if !parsed.username().is_empty()
+                            || parsed.password().is_some()
+                            || has_query
+                            || parsed.fragment().is_some()
+                        {
+                            eprintln!("warning: --searxng-url credentials/query stripped for snippets — store secrets only in the server environment");
                             let _ = parsed.set_username("");
                             let _ = parsed.set_password(None);
+                            parsed.set_query(None);
+                            parsed.set_fragment(None);
                         }
                         parsed.to_string().trim_end_matches('/').to_string()
                     }

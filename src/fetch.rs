@@ -495,11 +495,11 @@ impl Fetcher {
             .build()
             .map_err(|_| "http client build failed".to_string())?;
         let mut pool = self.clients.lock().unwrap();
-        if pool.len() >= 64 {
+        if pool.len() >= 64 && !pool.contains_key(&key) {
             pool.clear();
         }
-        pool.insert(key, client.clone());
-        Ok(client)
+        // entry API: a concurrent builder's client wins; discard ours.
+        Ok(pool.entry(key).or_insert(client).clone())
     }
 
     /// Raw fetch with all SSRF/redirect/size guards, no robots check.

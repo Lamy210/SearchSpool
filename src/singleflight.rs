@@ -129,6 +129,7 @@ impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Send + Sync + 'static> Sin
         Fut: Future<Output = Result<V, String>>,
     {
         let mut fut = Some(fut);
+        let mut was_follower = false;
         loop {
             let (cell, leader) = {
                 let mut map = self.map.lock().unwrap();
@@ -141,8 +142,15 @@ impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Send + Sync + 'static> Sin
                 }
             };
             if leader {
-                self.leaders
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                // Count once per invocation outcome: initial leaders vs
+                // successful follower promotions (not per cancel-observer).
+                if was_follower {
+                    self.promotions
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                } else {
+                    self.leaders
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 let f = fut.take().expect("leader must own the future factory");
                 let guard = LeaderGuard {
                     map: Some(self.map.clone()),
@@ -155,15 +163,16 @@ impl<K: Hash + Eq + Clone + Send + Sync + 'static, V: Send + Sync + 'static> Sin
                 guard.finish(stored.clone());
                 return stored;
             } else {
-                self.followers
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if !was_follower {
+                    self.followers
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    was_follower = true;
+                }
                 let res = cell.wait().await;
                 match &res {
                     Err(e) if e == LEADER_CANCELLED => {
                         // Leader died while we waited: loop and try to
                         // become the new leader with our own future.
-                        self.promotions
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         continue;
                     }
                     _ => return res,

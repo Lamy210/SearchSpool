@@ -75,6 +75,20 @@ pub struct PoolMetrics {
     pub misses: u64,
 }
 
+/// Cheap, unauthenticated-safe health view: atomics only (no DB lock,
+/// no process spawn), backend *kinds* only (no URLs/hosts).
+#[derive(Debug, Clone, Serialize)]
+pub struct HealthSnapshot {
+    pub status: &'static str,
+    pub version: &'static str,
+    pub backends_kind: Vec<String>,
+    pub searches: u64,
+    pub search_cache_hits: u64,
+    pub fetches: u64,
+    pub fetch_cache_hits: u64,
+    pub rate_limited: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct MetricsSnapshot {
     pub engine: EngineMetricsSnapshot,

@@ -23,10 +23,13 @@ doctor/setup/stats commands, and privacy-safe observability.
   only because bind defaults to loopback and non-loopback requires a
   bearer token (existing ADR-0006 guards, unchanged). Multi-tenant
   separation remains out of scope and is documented as such.
-- **Health:** unauthenticated `GET /healthz` on the same listener
-  returns counts-only JSON (version, backend names, policy namespace
-  prefix, headline counters, RSS). It never includes queries, URLs,
-  or secrets. The Host/Origin/token guard applies to `/mcp` only.
+- **Health:** `GET /healthz` on the same listener is Host/Origin
+  guarded (no token — liveness only) and served from in-memory atomics
+  (no DB lock, no subprocess): backend *kinds* only, headline counters.
+  It never includes queries, URLs, backend endpoints, or policy detail.
+  The full metrics snapshot is available locally via `stats` (which
+  merges the running daemon's health when present) and the
+  `cache_stats` MCP tool.
 - **DX:** `doctor` (pass/warn/fail checks incl. live SearXNG
   reachability, exit 1 on any FAIL), `setup` (prints/writes OpenCode
   and Claude config snippets referencing env vars by name, never

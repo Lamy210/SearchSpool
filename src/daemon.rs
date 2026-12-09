@@ -10,7 +10,7 @@
 
 use crate::config::Config;
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -79,80 +79,157 @@ pub enum DaemonStatus {
     Stopped,
 }
 
-/// Singleton lock guard: held for the daemon's lifetime; removes the
-/// lock file on drop if it still contains our pid.
+/// Singleton lock guard based on flock(2): the kernel arbitrates, so
+/// two starters can never both hold the lock (no pid-text TOCTOU) and a
+/// stale lock file is harmless (the flock is free once the holder dies).
+/// The lock file is NEVER unlinked (unlinking a held lock splits the
+/// namespace); it persists with the holder pid as advisory information.
 #[derive(Debug)]
+#[allow(dead_code)] // fields are held for lifetime (flock fd + path), not read
 pub struct DaemonLock {
     path: PathBuf,
+    #[allow(dead_code)]
     pid: u32,
+    #[cfg(unix)]
+    file: Option<std::fs::File>,
 }
 
-impl DaemonLock {
-    pub fn acquire(cache_dir: &Path) -> Result<Self, String> {
-        std::fs::create_dir_all(cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
-        let path = lock_path(cache_dir);
-        for _attempt in 0..2 {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut f) => {
-                    let pid = std::process::id();
-                    let _ = writeln!(f, "{pid}");
-                    let _ = f.sync_all();
-                    return Ok(Self { path, pid });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    match read_pid_file(&path) {
-                        Some(pid) if pid_alive(pid) => {
-                            return Err(format!(
-                                "daemon already running (pid {pid}, lock {})",
-                                path.display()
-                            ));
-                        }
-                        Some(_stale) => {
-                            let _ = std::fs::remove_file(&path);
-                            continue;
-                        }
-                        None => {
-                            // Unreadable/empty lock: treat as stale.
-                            let _ = std::fs::remove_file(&path);
-                            continue;
-                        }
-                    }
-                }
-                Err(e) => return Err(format!("open lock file: {e}")),
-            }
-        }
-        Err("could not acquire daemon lock (contended)".into())
+#[cfg(unix)]
+fn try_flock(file: &std::fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: fd is owned by `file` for the call duration.
+    let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    ret == 0
+}
+
+#[cfg(unix)]
+fn unlock_file(file: &std::fs::File) {
+    use std::os::unix::io::AsRawFd;
+    unsafe {
+        libc::flock(file.as_raw_fd(), libc::LOCK_UN);
     }
 }
 
-impl Drop for DaemonLock {
-    fn drop(&mut self) {
-        if read_pid_file(&self.path) == Some(self.pid) {
-            let _ = std::fs::remove_file(&self.path);
+impl DaemonLock {
+    #[allow(clippy::needless_return)] // cfg-block tail structure
+    pub fn acquire(cache_dir: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
+        let path = lock_path(cache_dir);
+        #[cfg(unix)]
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+                .map_err(|e| format!("open lock file: {e}"))?;
+            if !try_flock(&f) {
+                let holder = read_pid_file(&path);
+                return Err(match holder {
+                    Some(pid) => format!(
+                        "daemon already running (pid {pid}, lock {})",
+                        path.display()
+                    ),
+                    None => format!("daemon already running (lock {})", path.display()),
+                });
+            }
+            let pid = std::process::id();
+            let _ = f.set_len(0);
+            let _ = f.seek(SeekFrom::Start(0));
+            let _ = writeln!(f, "{pid}");
+            let _ = f.sync_all();
+            return Ok(Self {
+                path,
+                pid,
+                file: Some(f),
+            });
         }
+        #[cfg(not(unix))]
+        {
+            // Supported platforms are macOS/Linux; elsewhere the lock is a
+            // documented no-op (serve-http still binds exclusively by port).
+            let _ = &path;
+            Ok(Self {
+                path,
+                pid: std::process::id(),
+                file: None,
+            })
+        }
+    }
+}
+
+// Drop: closing the fd releases the flock. The lock file is deliberately
+// left in place (see struct docs) — pid content is advisory only.
+
+/// Probe lock state without disturbing a holder: Some(pid) when the lock
+/// is held (pid advisory, may be 0 if unreadable), None when free/absent.
+fn lock_holder_pid(cache_dir: &Path) -> Option<Option<u32>> {
+    #[cfg(unix)]
+    {
+        let path = lock_path(cache_dir);
+        let f = OpenOptions::new().read(true).write(true).open(&path).ok()?;
+        if try_flock(&f) {
+            unlock_file(&f);
+            Some(None)
+        } else {
+            Some(Some(read_pid_file(&path).unwrap_or(0)))
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cache_dir;
+        None
     }
 }
 
 pub fn daemon_status(cache_dir: &Path) -> DaemonStatus {
-    match read_pid_file(&pid_path(cache_dir)).or_else(|| read_pid_file(&lock_path(cache_dir))) {
-        Some(pid) if pid_alive(pid) => DaemonStatus::Running(pid),
-        Some(pid) => DaemonStatus::Stale(pid),
+    match lock_holder_pid(cache_dir) {
+        Some(Some(pid)) => DaemonStatus::Running(pid),
+        Some(None) => match read_pid_file(&pid_path(cache_dir)) {
+            Some(pid) if pid_alive(pid) => DaemonStatus::Stale(pid),
+            _ => DaemonStatus::Stopped,
+        },
         None => DaemonStatus::Stopped,
     }
 }
 
+/// Identity check before signalling: the pid's command line must look
+/// like our daemon (both tokens present). Guards against pid reuse
+/// turning `daemon stop` into killing an unrelated process.
+fn process_identity_ok(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let cmdline = std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                std::process::Command::new("ps")
+                    .args(["-o", "command=", "-p", &pid.to_string()])
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                    .unwrap_or_default()
+            });
+        let c = cmdline.to_lowercase();
+        c.contains("searchspool") && c.contains("serve-http")
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Start the daemon detached (serve-http), logging to daemon.log.
-/// Returns the child pid. The child itself acquires the singleton lock.
+/// Returns the child pid once it provably holds the singleton lock.
 pub fn daemon_start(addr: &str, cache_dir: &Path) -> Result<u32, String> {
-    match daemon_status(cache_dir) {
-        DaemonStatus::Running(pid) => return Err(format!("daemon already running (pid {pid})")),
-        DaemonStatus::Stale(_) => {
-            let _ = std::fs::remove_file(lock_path(cache_dir));
-            let _ = std::fs::remove_file(pid_path(cache_dir));
-        }
-        DaemonStatus::Stopped => {}
+    if let DaemonStatus::Running(pid) = daemon_status(cache_dir) {
+        return Err(format!("daemon already running (pid {pid})"));
     }
     std::fs::create_dir_all(cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
+    // Stale pidfile cleanup only — NEVER delete the lock file itself.
+    let _ = std::fs::remove_file(pid_path(cache_dir));
     let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
     let log = OpenOptions::new()
         .create(true)
@@ -171,45 +248,48 @@ pub fn daemon_start(addr: &str, cache_dir: &Path) -> Result<u32, String> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let child = cmd.spawn().map_err(|e| format!("spawn daemon: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("spawn daemon: {e}"))?;
     let pid = child.id();
-    let _ = std::fs::write(pid_path(cache_dir), format!("{pid}\n"));
-    // Give it a moment to acquire the lock / bind; fail loudly if it died.
-    for _ in 0..20 {
-        if pid_alive(pid) {
-            // check lock ownership settled
-            if read_pid_file(&lock_path(cache_dir)) == Some(pid) {
-                return Ok(pid);
+    // Success requires the child to provably hold the lock (its pid in
+    // the lock file) — merely being alive is not enough.
+    for _ in 0..30 {
+        if read_pid_file(&lock_path(cache_dir)) == Some(pid) {
+            let _ = std::fs::write(pid_path(cache_dir), format!("{pid}\n"));
+            return Ok(pid);
+        }
+        match child.try_wait() {
+            Ok(Some(_status)) => {
+                return Err(format!(
+                    "daemon exited immediately; see {}",
+                    log_path(cache_dir).display()
+                ));
             }
-        } else {
-            return Err(format!(
-                "daemon exited immediately; see {}",
-                log_path(cache_dir).display()
-            ));
+            Ok(None) => {}
+            Err(_) => {}
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    // Still alive but lock not visible: treat as started (bounded wait).
-    if pid_alive(pid) {
-        Ok(pid)
-    } else {
-        Err(format!(
-            "daemon exited immediately; see {}",
-            log_path(cache_dir).display()
-        ))
-    }
+    let _ = signal_pid(pid, "TERM");
+    Err(format!(
+        "daemon did not acquire lock within 3s; see {}",
+        log_path(cache_dir).display()
+    ))
 }
 
 pub fn daemon_stop(cache_dir: &Path) -> Result<(), String> {
     let pid = match daemon_status(cache_dir) {
         DaemonStatus::Running(p) => p,
         DaemonStatus::Stale(_) => {
-            let _ = std::fs::remove_file(lock_path(cache_dir));
             let _ = std::fs::remove_file(pid_path(cache_dir));
             return Ok(());
         }
         DaemonStatus::Stopped => return Err("daemon is not running".into()),
     };
+    if pid == 0 || !process_identity_ok(pid) {
+        return Err(format!(
+            "refusing to signal pid {pid}: identity check failed (not a searchspool serve-http process)"
+        ));
+    }
     signal_pid(pid, "TERM")?;
     for _ in 0..50 {
         if !pid_alive(pid) {
@@ -219,12 +299,23 @@ pub fn daemon_stop(cache_dir: &Path) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(100));
     }
     signal_pid(pid, "KILL")?;
-    let _ = std::fs::remove_file(pid_path(cache_dir));
-    Ok(())
+    for _ in 0..20 {
+        if !pid_alive(pid) {
+            let _ = std::fs::remove_file(pid_path(cache_dir));
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("daemon pid {pid} did not exit after SIGKILL"))
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
+    let cleaned: String = s
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\t')
+        .collect();
+    cleaned
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -254,8 +345,8 @@ pub fn systemd_unit(binary: &Path, addr: &str, envs: &[(String, String)], log: &
     for (k, v) in envs {
         env_lines.push_str(&format!(
             "Environment=\"{}={}\"\n",
-            k.replace('"', ""),
-            v.replace('"', "")
+            k.replace(['"', '\\'], ""),
+            v.replace('\\', "\\\\").replace('"', "\\\"")
         ));
     }
     format!(
@@ -278,6 +369,58 @@ pub fn collect_service_env() -> Vec<(String, String)> {
     out
 }
 
+fn credentialed_url(v: &str) -> bool {
+    url::Url::parse(v)
+        .map(|u| !u.username().is_empty() || u.password().is_some())
+        .unwrap_or(false)
+}
+
+/// Secret-bearing env vars must never land in the (comparatively exposed)
+/// unit/plist definitions on systemd; they go to a separate 0600 file
+/// referenced via EnvironmentFile.
+fn is_secret_env(k: &str, v: &str) -> bool {
+    matches!(
+        k,
+        "SEARCHSPOOL_HTTP_TOKEN"
+            | "BRAVE_SEARCH_API_KEY"
+            | "SEARCHSPOOL_BRAVE_API_KEY"
+            | "TAVILY_API_KEY"
+            | "SEARCHSPOOL_TAVILY_API_KEY"
+    ) || (k == "SEARCHSPOOL_SEARXNG_URL" && credentialed_url(v))
+}
+
+fn sanitize_value(v: &str) -> String {
+    v.chars().filter(|c| *c != '\n' && *c != '\r').collect()
+}
+
+/// Write a file created with owner-only permissions where supported:
+/// the mode is set at open(2) time (no world-readable window), and any
+/// failure to enforce it is propagated.
+fn write_private_file(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
+        .open(path)
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod 0600 {}: {e}", path.display()))?;
+    }
+    use std::io::Write as _;
+    f.write_all(content.as_bytes())
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 pub fn install_service(
     target: &str,
     home: &Path,
@@ -287,31 +430,62 @@ pub fn install_service(
     envs: &[(String, String)],
 ) -> Result<PathBuf, String> {
     let log = log_path(cache_dir);
-    let (path, content) = match target {
+    // Always pin the cache dir into the service env (unless already set)
+    // so the daemon's DB/log location matches the install-time config.
+    let mut all_envs: Vec<(String, String)> = envs.to_vec();
+    if !all_envs.iter().any(|(k, _)| k == "SEARCHSPOOL_CACHE_DIR") {
+        all_envs.push((
+            "SEARCHSPOOL_CACHE_DIR".to_string(),
+            cache_dir.display().to_string(),
+        ));
+    }
+    type EnvList = Vec<(String, String)>;
+    let (public_envs, secret_envs): (EnvList, EnvList) = all_envs
+        .into_iter()
+        .partition(|(k, v)| !is_secret_env(k, v));
+    let clean = |envs: &[(String, String)]| -> Vec<(String, String)> {
+        envs.iter()
+            .map(|(k, v)| (k.clone(), sanitize_value(v)))
+            .collect()
+    };
+    let addr = sanitize_value(addr);
+    match target {
         "launchd" => {
+            // launchd has no EnvironmentFile concept: secrets stay in the
+            // plist, which is created atomically with mode 0600.
             let p = home.join("Library/LaunchAgents/com.lamy210.searchspool.plist");
-            (p, launchd_plist(binary, addr, envs, &log))
+            let content = launchd_plist(
+                binary,
+                &addr,
+                &clean(&[public_envs, secret_envs].concat()),
+                &log,
+            );
+            write_private_file(&p, &content)?;
+            Ok(p)
         }
         "systemd" => {
             let p = home.join(".config/systemd/user/searchspool.service");
-            (p, systemd_unit(binary, addr, envs, &log))
+            let mut content = systemd_unit(binary, &addr, &clean(&public_envs), &log);
+            if !secret_envs.is_empty() {
+                let secrets_path = home.join(".config/searchspool/secrets.env");
+                let mut sec = String::new();
+                for (k, v) in &secret_envs {
+                    sec.push_str(&format!("{}={}\n", k, sanitize_value(v)));
+                }
+                write_private_file(&secrets_path, &sec)?;
+                content = content.replacen(
+                    "[Install]",
+                    "EnvironmentFile=-%h/.config/searchspool/secrets.env\n\n[Install]",
+                    1,
+                );
+            }
+            write_private_file(&p, &content)?;
+            Ok(p)
         }
-        other => {
-            return Err(format!(
-                "unknown service target '{other}' (use launchd|systemd)"
-            ))
-        }
-    };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        other => Err(format!(
+            "unknown service target '{other}' (use launchd|systemd)"
+        )),
     }
-    std::fs::write(&path, content).map_err(|e| format!("write {}: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(path)
 }
 
 pub fn uninstall_service(target: &str, home: &Path) -> Result<PathBuf, String> {
@@ -324,12 +498,33 @@ pub fn uninstall_service(target: &str, home: &Path) -> Result<PathBuf, String> {
             ))
         }
     };
+    if target == "systemd" {
+        let _ = std::fs::remove_file(home.join(".config/searchspool/secrets.env"));
+    }
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             Err(format!("not installed: {}", path.display()))
         }
         Err(e) => Err(format!("remove {}: {e}", path.display())),
+    }
+}
+
+/// Probe whether a binary was built with `--features http` by running
+/// `serve-http` with an unparseable addr (fails fast in both builds, but
+/// with distinguishable errors). Used to warn before installing a
+/// service definition that would crash-loop.
+pub fn binary_supports_http(binary: &Path) -> bool {
+    let out = std::process::Command::new(binary)
+        .args(["serve-http", "--addr", "256.256.256.256:99999"])
+        .output();
+    match out {
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).to_string()
+                + &String::from_utf8_lossy(&o.stdout);
+            !err.contains("--features http")
+        }
+        Err(_) => false,
     }
 }
 
@@ -351,9 +546,15 @@ pub fn doctor_checks(cfg: &Config) -> Vec<DoctorCheck> {
     // Cache dir writable probe
     match std::fs::create_dir_all(&cfg.cache_dir) {
         Ok(()) => {
-            let probe = cfg.cache_dir.join(".doctor-probe");
-            match std::fs::write(&probe, "ok") {
-                Ok(()) => {
+            let probe = cfg
+                .cache_dir
+                .join(format!(".doctor-probe-{}", std::process::id()));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)
+            {
+                Ok(_f) => {
                     let _ = std::fs::remove_file(&probe);
                     out.push(mk("cache_dir", "pass", cfg.cache_dir.display().to_string()));
                 }
@@ -469,12 +670,22 @@ pub fn doctor_checks(cfg: &Config) -> Vec<DoctorCheck> {
     out
 }
 
-pub async fn searxng_reachable(client: &reqwest::Client, base: &str) -> (bool, String) {
+pub async fn searxng_reachable(client: &reqwest::Client, base: &str) -> (&'static str, String) {
     let url = format!("{}/healthz", base.trim_end_matches('/'));
     match tokio::time::timeout(Duration::from_secs(2), client.get(&url).send()).await {
-        Ok(Ok(resp)) => (true, format!("HTTP {}", resp.status().as_u16())),
+        Ok(Ok(resp)) => {
+            let code = resp.status().as_u16();
+            if resp.status().is_success() {
+                ("pass", format!("HTTP {code}"))
+            } else {
+                // Server responded but not healthy (bot wall, auth, 5xx):
+                // warn here; doctor escalates to fail only when no other
+                // healthy backend path exists.
+                ("warn", format!("HTTP {code} (reachable but not healthy)"))
+            }
+        }
         Ok(Err(e)) => (
-            false,
+            "fail",
             format!(
                 "request failed ({})",
                 if e.is_timeout() {
@@ -484,7 +695,7 @@ pub async fn searxng_reachable(client: &reqwest::Client, base: &str) -> (bool, S
                 }
             ),
         ),
-        Err(_) => (false, "timed out after 2s".into()),
+        Err(_) => ("fail", "timed out after 2s".into()),
     }
 }
 
@@ -544,6 +755,32 @@ mod tests {
         assert!(!removed.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn systemd_secrets_split_into_atomic_0600_file() {
+        let dir = temp_dir("secrets");
+        let bin = Path::new("/usr/local/bin/searchspool");
+        let envs = vec![
+            ("SEARCHSPOOL_HTTP_TOKEN".to_string(), "s3cr3t-token-value".to_string()),
+            ("SEARCHSPOOL_SEARXNG_URL".to_string(), "http://127.0.0.1:8888".to_string()),
+        ];
+        let unit_path = install_service("systemd", &dir, bin, "127.0.0.1:8765", &dir, &envs).unwrap();
+        let unit = std::fs::read_to_string(&unit_path).unwrap();
+        assert!(!unit.contains("s3cr3t-token-value"), "secret must not be in unit: {unit}");
+        assert!(unit.contains("EnvironmentFile="), "{unit}");
+        let sec_path = dir.join(".config/searchspool/secrets.env");
+        let sec = std::fs::read_to_string(&sec_path).unwrap();
+        assert!(sec.contains("SEARCHSPOOL_HTTP_TOKEN=s3cr3t-token-value"), "{sec}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&sec_path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "secrets.env must be 0600, got {mode:o}");
+            let umode = std::fs::metadata(&unit_path).unwrap().permissions().mode();
+            assert_eq!(umode & 0o777, 0o600, "unit must be 0600, got {umode:o}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn snippets_use_env_refs_not_secret_values() {
         let oc = opencode_snippet();

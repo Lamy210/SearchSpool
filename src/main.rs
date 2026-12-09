@@ -63,6 +63,9 @@ enum Cmd {
         write_opencode: Option<std::path::PathBuf>,
         #[arg(long = "write-claude")]
         write_claude: Option<std::path::PathBuf>,
+        /// Overwrite existing snippet target files
+        #[arg(long)]
+        force: bool,
     },
     /// Manage the shared HTTP daemon (start/stop/status/restart)
     Daemon {
@@ -74,8 +77,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ServiceCmd,
     },
-    /// JSON metrics snapshot (no secrets, no queries recorded)
-    Stats,
+    /// JSON metrics snapshot (no secrets, no queries recorded).
+    /// Engine counters are per-process; when the daemon is running its
+    /// live health counters are included under `daemon_health`.
+    Stats {
+        #[arg(long, default_value = "127.0.0.1:8765")]
+        addr: String,
+    },
     /// Cache statistics
     CacheStats,
     /// Delete expired cache + search entries
@@ -222,12 +230,30 @@ async fn main() -> anyhow::Result<()> {
                         .ok()
                         .and_then(|u| u.host_str().map(|h| h.to_string()))
                         .unwrap_or_else(|| "configured".into());
-                    let (ok, detail) = searchspool::daemon::searxng_reachable(&client, url).await;
+                    let (status, detail) =
+                        searchspool::daemon::searxng_reachable(&client, url).await;
                     checks.push(searchspool::daemon::DoctorCheck {
                         name: format!("searxng_reachable:{host}"),
-                        status: if ok { "pass".into() } else { "fail".into() },
+                        status: status.to_string(),
                         detail,
                     });
+                }
+            }
+            // Escalate: SearXNG warnings become a fail only when NO healthy
+            // backend path remains (another reachable instance or a keyed API).
+            let healthy_elsewhere = cfg.brave_api_key.is_some()
+                || cfg.tavily_api_key.is_some()
+                || checks
+                    .iter()
+                    .filter(|c| c.name.starts_with("searxng_reachable:"))
+                    .any(|c| c.status == "pass");
+            if !healthy_elsewhere {
+                for c in checks.iter_mut() {
+                    if c.name.starts_with("searxng_reachable:") && c.status == "warn" {
+                        c.status = "fail".into();
+                        c.detail.push_str(" (no other healthy backend)");
+                        break;
+                    }
                 }
             }
             let mut failed = 0;
@@ -245,15 +271,34 @@ async fn main() -> anyhow::Result<()> {
             searxng_url,
             write_opencode,
             write_claude,
+            force,
         } => {
-            let mut oc = searchspool::daemon::opencode_snippet();
+            let oc = searchspool::daemon::opencode_snippet();
             let mut cl = searchspool::daemon::claude_snippet();
             if let Some(u) = &searxng_url {
-                cl = cl.replace("http://127.0.0.1:8888", u);
-                oc = oc.replace("{env:SEARCHSPOOL_SEARXNG_URL}", u);
-                eprintln!("note: export SEARCHSPOOL_SEARXNG_URL={u} in the server environment too");
+                // Never write userinfo credentials into snippets: strip them
+                // (with a warning) and keep the OpenCode {env:} reference.
+                let display = match url::Url::parse(u) {
+                    Ok(mut parsed) => {
+                        if !parsed.username().is_empty() || parsed.password().is_some() {
+                            eprintln!("warning: --searxng-url contains userinfo credentials; stripped for snippets — store credentials only in the server environment");
+                            let _ = parsed.set_username("");
+                            let _ = parsed.set_password(None);
+                        }
+                        parsed.to_string().trim_end_matches('/').to_string()
+                    }
+                    Err(_) => u.clone(),
+                };
+                cl = cl.replace("http://127.0.0.1:8888", &display);
+                eprintln!("note: export SEARCHSPOOL_SEARXNG_URL in the server environment (address: {display})");
             }
             let write_snippet = |path: &std::path::Path, content: &str| -> anyhow::Result<()> {
+                if path.exists() && !force {
+                    anyhow::bail!(
+                        "refusing to overwrite existing {} (pass --force)",
+                        path.display()
+                    );
+                }
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
@@ -312,6 +357,9 @@ async fn main() -> anyhow::Result<()> {
                 } => {
                     let home = home_dir.unwrap_or(home);
                     let binary = std::env::current_exe()?;
+                    if !searchspool::daemon::binary_supports_http(&binary) {
+                        eprintln!("warning: this binary does not appear built with --features http; the service will fail to start — rebuild with `cargo build --release --features http`");
+                    }
                     let envs = searchspool::daemon::collect_service_env();
                     let path = searchspool::daemon::install_service(
                         &target,
@@ -330,24 +378,49 @@ async fn main() -> anyhow::Result<()> {
                     if load {
                         match target.as_str() {
                             "launchd" => {
+                                let uid_out = std::process::Command::new("id")
+                                    .arg("-u")
+                                    .output()
+                                    .map_err(|e| anyhow::anyhow!("id -u: {e}"))?;
+                                let uid =
+                                    String::from_utf8_lossy(&uid_out.stdout).trim().to_string();
+                                if uid.is_empty() || !uid.chars().all(|c| c.is_ascii_digit()) {
+                                    anyhow::bail!("could not determine uid via `id -u`");
+                                }
                                 let st = std::process::Command::new("launchctl")
                                     .args([
                                         "bootstrap",
-                                        &format!("gui/{}", std::process::id()),
+                                        &format!("gui/{uid}"),
                                         &path.to_string_lossy(),
                                     ])
-                                    .status();
-                                println!("launchctl bootstrap gui/<uid> exited: {st:?}");
+                                    .status()
+                                    .map_err(|e| anyhow::anyhow!("launchctl: {e}"))?;
+                                if !st.success() {
+                                    anyhow::bail!(
+                                        "launchctl bootstrap gui/{uid} {} failed: {st}",
+                                        path.display()
+                                    );
+                                }
+                                println!("launchd service loaded (gui/{uid})");
                             }
                             "systemd" => {
                                 let st = std::process::Command::new("systemctl")
                                     .args(["--user", "daemon-reload"])
-                                    .status();
-                                println!("systemctl daemon-reload: {st:?}");
+                                    .status()
+                                    .map_err(|e| anyhow::anyhow!("systemctl: {e}"))?;
+                                if !st.success() {
+                                    anyhow::bail!("systemctl --user daemon-reload failed: {st}");
+                                }
                                 let st2 = std::process::Command::new("systemctl")
                                     .args(["--user", "enable", "--now", "searchspool"])
-                                    .status();
-                                println!("systemctl enable --now: {st2:?}");
+                                    .status()
+                                    .map_err(|e| anyhow::anyhow!("systemctl: {e}"))?;
+                                if !st2.success() {
+                                    anyhow::bail!(
+                                        "systemctl --user enable --now searchspool failed: {st2}"
+                                    );
+                                }
+                                println!("systemd user service enabled and started");
                             }
                             _ => {}
                         }
@@ -368,12 +441,42 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        Cmd::Stats => {
+        Cmd::Stats { addr } => {
+            let cache_dir = cfg.cache_dir.clone();
             let engine = Engine::build(cfg)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&engine.metrics_snapshot())?
+            let daemon_running = matches!(
+                searchspool::daemon::daemon_status(&cache_dir),
+                searchspool::daemon::DaemonStatus::Running(_)
             );
+            let daemon_health: Option<serde_json::Value> = if daemon_running {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(2))
+                    .no_proxy()
+                    .build()
+                    .unwrap_or_default();
+                match client.get(format!("http://{addr}/healthz")).send().await {
+                    Ok(resp) => resp.json().await.ok(),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+            let snap = engine.metrics_snapshot();
+            let mut v = serde_json::to_value(&snap)?;
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("daemon_running".into(), serde_json::json!(daemon_running));
+                obj.insert(
+                    "daemon_health".into(),
+                    daemon_health.unwrap_or(serde_json::Value::Null),
+                );
+                obj.insert(
+                    "note".into(),
+                    serde_json::json!(
+                        "engine counters are per-process (this CLI process unless daemon_health is present); cache/db figures are shared on-disk state"
+                    ),
+                );
+            }
+            println!("{}", serde_json::to_string_pretty(&v)?);
         }
         Cmd::CacheStats => {
             let engine = Engine::build(cfg)?;
@@ -446,6 +549,7 @@ async fn serve_http(cfg: Config, addr: String) -> anyhow::Result<()> {
     // decision logic lives in mcp::http_request_allowed (unit-tested);
     // here we only map it to 401 vs 403 preserving prior behaviour:
     // bad host/origin -> 403, missing/wrong token -> 401 (when host ok).
+    let host_allowed = allowed_hosts.clone();
     let guard = move |req: axum::extract::Request, next: axum::middleware::Next| {
         let allowed = allowed_hosts.clone();
         let token = token.clone();
@@ -487,27 +591,34 @@ async fn serve_http(cfg: Config, addr: String) -> anyhow::Result<()> {
             next.run(req).await
         }
     };
-    // Health endpoint (ungated, counts only — no queries/secrets):
-    // liveness + namespace + headline counters for doctor/monitoring.
+    // Health endpoint: Host/Origin-guarded (no token — liveness only),
+    // served from atomics (no DB lock, no process spawn, no URLs).
     let health_engine = engine.clone();
     let health = move || {
         let e = health_engine.clone();
+        async move { axum::Json(e.health_snapshot()) }
+    };
+    let host_guard = move |req: axum::extract::Request, next: axum::middleware::Next| {
+        let allowed = host_allowed.clone();
         async move {
-            let m = e.metrics_snapshot();
-            axum::Json(serde_json::json!({
-                "status": "ok",
-                "version": env!("CARGO_PKG_VERSION"),
-                "backends": e.backend_names(),
-                "policy_namespace": m.policy_namespace,
-                "searches": m.engine.searches,
-                "search_cache_hits": m.engine.search_cache_hits,
-                "fetches": m.engine.fetches,
-                "rss_bytes": m.rss_bytes,
-            }))
+            let host = req
+                .headers()
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok());
+            let origin = req
+                .headers()
+                .get(axum::http::header::ORIGIN)
+                .and_then(|v| v.to_str().ok());
+            if searchspool::mcp::http_request_allowed(host, origin, None, &allowed, None) {
+                next.run(req).await
+            } else {
+                axum::http::StatusCode::FORBIDDEN.into_response()
+            }
         }
     };
     let router = axum::Router::new()
         .route("/healthz", axum::routing::get(health))
+        .layer(axum::middleware::from_fn(host_guard))
         .merge(
             axum::Router::new()
                 .route_service("/mcp", service)

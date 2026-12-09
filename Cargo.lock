@@ -2024,6 +2024,7 @@ dependencies = [
  "ego-tree",
  "encoding_rs",
  "futures-util",
+ "libc",
  "moka",
  "reqwest",
  "rmcp",

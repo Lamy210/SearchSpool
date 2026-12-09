@@ -990,15 +990,15 @@ impl Engine {
         let budget = token_budget
             .unwrap_or(self.cfg.default_fetch_tokens)
             .clamp(200, 12000);
-        self.metrics
-            .fetches
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if url.chars().count() > self.cfg.max_url_chars {
             return Err(format!(
                 "URL exceeds {} characters (hard limit)",
                 self.cfg.max_url_chars
             ));
         }
+        self.metrics
+            .fetches
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let fetch_canon = crate::urlutil::fetch_key(url);
         let now = crate::cache::now_secs();
         // ONE overall fetch deadline for the whole operation, cache lookup
@@ -1322,6 +1322,27 @@ impl Engine {
 
     /// Full observability snapshot (counts/durations/sizes only — no queries,
     /// URLs, or secrets are ever recorded).
+    /// Cheap health view for GET /healthz: atomics + backend kinds only.
+    /// Never touches the DB lock, never spawns processes, never emits
+    /// backend URLs or query data.
+    pub fn health_snapshot(&self) -> crate::metrics::HealthSnapshot {
+        use std::sync::atomic::Ordering::Relaxed;
+        crate::metrics::HealthSnapshot {
+            status: "ok",
+            version: env!("CARGO_PKG_VERSION"),
+            backends_kind: self
+                .backend_names()
+                .iter()
+                .map(|n| n.split(':').next().unwrap_or("unknown").to_string())
+                .collect(),
+            searches: self.metrics.searches.load(Relaxed),
+            search_cache_hits: self.metrics.search_cache_hits.load(Relaxed),
+            fetches: self.metrics.fetches.load(Relaxed),
+            fetch_cache_hits: self.metrics.fetch_cache_hits.load(Relaxed),
+            rate_limited: self.metrics.rate_limited.load(Relaxed),
+        }
+    }
+
     pub fn metrics_snapshot(&self) -> crate::metrics::MetricsSnapshot {
         crate::metrics::MetricsSnapshot {
             engine: self.metrics.snapshot(),

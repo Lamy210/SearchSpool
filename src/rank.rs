@@ -349,7 +349,14 @@ pub fn infer_category(query: &str, doc_version: Option<&str>) -> Category {
         || q.contains("pypi.org")
         || q.contains("npmjs.com")
         || q.contains("pkg.go.dev")
+        || q.contains("hex.pm")
     {
+        return Category::Packages;
+    }
+    // Token signals route to Packages even without a domain — placed
+    // before the generic docs-word check below.
+    let toks: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).collect();
+    if toks.iter().any(|t| matches!(*t, "npm" | "pypi" | "crates")) {
         return Category::Packages;
     }
     if doc_version.map(|v| !v.trim().is_empty()).unwrap_or(false) {
@@ -581,6 +588,14 @@ mod tests {
         );
         assert_eq!(
             infer_category("serde crates.io derive", None),
+            Category::Packages
+        );
+        assert_eq!(
+            infer_category("react npm package", None),
+            Category::Packages
+        );
+        assert_eq!(
+            infer_category("requests pypi library", None),
             Category::Packages
         );
         assert_eq!(

@@ -42,36 +42,75 @@ impl OsvBackend {
     }
 }
 
+/// Normalized whitespace tokens: edges trimmed of punctuation (keeping
+/// @scope/name structure), lowercased copies for hint matching.
+fn norm_tokens(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(|t| {
+            t.trim_matches(|c: char| {
+                !(c.is_alphanumeric() || c == '@' || c == '/' || c == '-' || c == '_' || c == '.')
+            })
+            .to_string()
+        })
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
 fn ecosystem_hint(query: &str) -> Option<&'static str> {
-    let q = query.to_lowercase();
-    for (hint, eco) in [
-        ("npm", "npm"),
-        ("crates", "crates.io"),
-        ("cargo", "crates.io"),
-        ("pypi", "PyPI"),
-        ("python", "PyPI"),
-        ("hex", "Hex"),
-    ] {
-        if q.split(|c: char| !c.is_alphanumeric()).any(|t| t == hint) {
-            return Some(eco);
+    for tok in norm_tokens(query) {
+        let low = tok.to_lowercase();
+        match low.as_str() {
+            "npm" => return Some("npm"),
+            "crates" | "cargo" | "crates.io" => return Some("crates.io"),
+            "pypi" | "python" => return Some("PyPI"),
+            "hex" | "hex.pm" => return Some("Hex"),
+            _ => {}
         }
     }
     None
 }
 
-fn package_name(query: &str, eco: &str) -> Option<String> {
-    let eco_words = ["npm", "crates", "cargo", "pypi", "python", "hex"];
-    for tok in query.split_whitespace() {
-        if eco_words.contains(&tok.to_ascii_lowercase().as_str()) {
+fn package_name(query: &str, _eco: &str) -> Option<String> {
+    const SKIP: &[&str] = &[
+        "npm",
+        "crates",
+        "cargo",
+        "crates.io",
+        "pypi",
+        "python",
+        "hex",
+        "hex.pm",
+        "vulnerability",
+        "vulnerabilities",
+        "cve",
+        "security",
+        "advisory",
+        "osv",
+    ];
+    for tok in norm_tokens(query) {
+        let low = tok.to_lowercase();
+        if SKIP.contains(&low.as_str()) {
             continue;
         }
-        let name: String = tok
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            .collect();
-        if name.len() >= 2 && crate::rank::query_version(tok).is_none() {
-            let _ = eco;
-            return Some(name);
+        if crate::rank::query_version(&tok).is_some() {
+            continue;
+        }
+        // Scoped npm names (@scope/name) are valid package names.
+        let valid = if let Some(rest) = tok.strip_prefix('@') {
+            rest.contains('/') && rest.split('/').all(|seg| !seg.is_empty())
+        } else {
+            tok.chars()
+                .next()
+                .map(|c| c.is_alphanumeric())
+                .unwrap_or(false)
+                && !tok.contains('/')
+                && !tok.ends_with(".io")
+                && !tok.ends_with(".com")
+                && !tok.ends_with(".org")
+        };
+        if valid && tok.trim_matches('.').len() >= 2 {
+            return Some(tok.trim_matches('.').to_string());
         }
     }
     None
@@ -121,8 +160,11 @@ impl SearchBackend for OsvBackend {
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let ra = super::retry_after_header(&resp);
                 return Err(BackendError::RateLimited {
-                    retry_after_secs: ra.and_then(|v| v.trim().parse().ok()),
+                    retry_after_secs: ra.and_then(|v| super::parse_retry_after(&v)),
                 });
+            }
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Err(BackendError::Empty);
             }
             if !status.is_success() {
                 return Err(super::status_error(status, None));

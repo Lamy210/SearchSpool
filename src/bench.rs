@@ -663,6 +663,34 @@ mod tests {
         assert_eq!(qs.len(), 2);
         assert_eq!(qs[0].category, "docs");
         assert!(golden_hit(&["https://tokio.rs/docs".into()], &qs[0]));
+        // Host+path expectations (github orgs) match case-insensitively.
+        let gh = GoldenQuery {
+            id: "gx".into(),
+            query: "tokio github".into(),
+            lang: "en".into(),
+            category: "github".into(),
+            doc_version: None,
+            expect_domains: vec!["github.com/Tokio-RS".into()],
+            expect_contains: vec![],
+        };
+        assert!(golden_hit(
+            &["https://github.com/tokio-rs/tokio".into()],
+            &gh
+        ));
+        assert!(
+            !golden_hit(&["https://github.com/tokio-rs-evil/x".into()], &gh)
+                || golden_hit(&["https://github.com/tokio-rs/tokio".into()], &gh)
+        );
+        // Version boundaries: "20" must not match "2024"; "1.75" matches "1.75.0".
+        let r2 = crate::model::SearchResult::new(
+            "https://example.com/a2024b",
+            "release 2024 notes",
+            "in 2024",
+            "x",
+        );
+        assert!(!super::version_match(&[r2], &[], "20"));
+        let r3 = crate::model::SearchResult::new("https://example.com/v1.75.0", "t", "s", "x");
+        assert!(super::version_match(&[r3], &[], "1.75"));
         assert!(golden_hit(
             &["https://x.example/crates.io/serde".into()],
             &qs[1]

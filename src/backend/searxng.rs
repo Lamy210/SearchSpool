@@ -54,41 +54,34 @@ fn absolutize(base: &str, url: &str) -> String {
     let Ok(b) = url::Url::parse(&base_url) else {
         return url.to_string();
     };
-    // Empty-host redirector links ("http:///go/v1/...") parse with host
-    // "go" in the url crate — detect the triple-slash form textually.
-    if url.starts_with("http:///") || url.starts_with("https:///") {
-        if let Some(pos) = url.find("/go/") {
-            return b
-                .join(&url[pos..])
-                .map(|j| j.to_string())
-                .unwrap_or_else(|_| url.to_string());
-        }
-    }
-    if let Ok(u) = url::Url::parse(url) {
+    // Determine the instance-relative reference (path + query) to join.
+    let rel: Option<String> = if url.starts_with("http:///") || url.starts_with("https:///") {
+        // Empty-host redirector link: take from the first "/go/" (or the
+        // first path slash after the authority slashes).
+        url.find("/go/")
+            .map(|pos| url[pos..].to_string())
+            .or_else(|| url.find(":///").map(|pos| url[pos + 3..].to_string()))
+    } else if let Ok(u) = url::Url::parse(url) {
         if u.host_str().map(|h| !h.is_empty()).unwrap_or(false) {
             return url.to_string();
         }
-        return b
-            .join(u.path())
+        Some(match u.query() {
+            Some(q) => format!("{}?{q}", u.path()),
+            None => u.path().to_string(),
+        })
+    } else if url.starts_with('/') {
+        Some(url.to_string())
+    } else {
+        None
+    };
+    match rel {
+        // Relative join preserves any instance subpath prefix in `b`.
+        Some(r) => b
+            .join(r.trim_start_matches('/'))
             .map(|j| j.to_string())
-            .unwrap_or_else(|_| url.to_string());
+            .unwrap_or_else(|_| url.to_string()),
+        None => url.to_string(),
     }
-    // Parse failure: typically an empty-host absolute URL like
-    // "http:///go/v1/..." from brave-engine redirector links.
-    if let Some(pos) = url.find(":///") {
-        let path = &url[pos + 3..];
-        return b
-            .join(path)
-            .map(|j| j.to_string())
-            .unwrap_or_else(|_| url.to_string());
-    }
-    if url.starts_with('/') {
-        return b
-            .join(url)
-            .map(|j| j.to_string())
-            .unwrap_or_else(|_| url.to_string());
-    }
-    url.to_string()
 }
 
 impl SearchBackend for SearXngBackend {
@@ -162,6 +155,11 @@ mod tests {
         assert_eq!(
             absolutize("http://127.0.0.1:18888", "https://tokio.rs/docs"),
             "https://tokio.rs/docs"
+        );
+        // Instance subpath prefix is preserved; query survives the join.
+        assert_eq!(
+            absolutize("http://127.0.0.1:18888/searxng", "http:///go/v1/abc?x=1"),
+            "http://127.0.0.1:18888/searxng/go/v1/abc?x=1"
         );
     }
 

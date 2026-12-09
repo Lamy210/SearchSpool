@@ -37,7 +37,7 @@ synthetic_ndcg@10: single_backend=0.436 rrf_fused=0.887 ratio=2.032 (4 synthetic
 fts_search_ms=0.17-0.24 hits=1
 cache_stats: pages=1 searches=31 db_bytes=49152
 binary: 11 MB · idle RSS ~10 MB (ps, stdio, no backends) · --version 0.011 s
-tests: 43 unit + 17 integration (mock SearXNG/HTTP server) — all pass
+tests: 56 unit + 19 integration (mock SearXNG/HTTP server) — all pass
        cargo audit: clean (313+ deps scanned, 2026-12-10)
        clippy -D warnings clean (both feature sets); cargo fmt clean
 tools/list total definitions: 2,866 chars (measured via tools/list)
@@ -70,7 +70,10 @@ machine): they verify the E2E path, ranking output quality spot-checks
 real data — they do NOT establish WAN P95. DDG opt-in from this IP
 remains blocked (counted failure, 1.57 s to fail-fast).
 
-Golden live run (2026-12-11, same local SearXNG, paced 500 ms/query,
+Golden live run (2026-12-11, same local SearXNG, paced 500 ms/query;
+> NOTE (round-2 re-review): this run predates the golden_hit host+path
+> fix and the HEAD-resolution fix, so its hit@10 understates the GitHub
+> stratum. Treat as superseded pending a re-run on unthrottled egress.
 redirect-resolved hits): queries=110 ok=26 errors=84 hit@10(ok)=0.115
 version_match=0/0 (versioned docs queries all failed upstream).
 Breakdown: packages 15/15 OK (official registry APIs), github 6/10,

@@ -17,9 +17,9 @@ struct NpmPackage {
     #[serde(default)]
     name: String,
     #[serde(default)]
-    description: String,
+    description: Option<String>,
     #[serde(default)]
-    version: String,
+    version: Option<String>,
     #[serde(default)]
     links: NpmLinks,
 }
@@ -72,8 +72,11 @@ impl SearchBackend for NpmBackend {
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let ra = super::retry_after_header(&resp);
                 return Err(BackendError::RateLimited {
-                    retry_after_secs: ra.and_then(|v| v.trim().parse().ok()),
+                    retry_after_secs: ra.and_then(|v| super::parse_retry_after(&v)),
                 });
+            }
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Err(BackendError::Empty);
             }
             if !status.is_success() {
                 return Err(super::status_error(status, None));
@@ -92,10 +95,11 @@ impl SearchBackend for NpmBackend {
                     } else {
                         p.links.npm.clone()
                     };
-                    let snippet = if p.version.is_empty() {
-                        p.description.clone()
-                    } else {
-                        format!("{} (v{})", p.description, p.version)
+                    let snippet = match (&p.description, &p.version) {
+                        (Some(d), Some(v)) if !v.is_empty() => format!("{d} (v{v})"),
+                        (Some(d), _) => d.clone(),
+                        (None, Some(v)) => format!("v{v}"),
+                        (None, None) => String::new(),
                     };
                     SearchResult::new(url, p.name, snippet, "npm-api")
                 })

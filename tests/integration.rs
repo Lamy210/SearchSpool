@@ -808,3 +808,21 @@ fn doctor_setup_and_stats_cli_work() {
     assert!(!unit.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn resolve_url_follows_redirects_with_head() {
+    // Regression (round-2 HIGH): HEAD resolution must not trip the
+    // declared-length cap (Content-Length > 0 on HEAD responses).
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let fin = engine
+        .resolve_url(&format!("{}/redir", mock.base))
+        .await
+        .unwrap();
+    assert!(fin.ends_with("/page"), "final: {fin}");
+    let fin_self = engine
+        .resolve_url(&format!("{}/page", mock.base))
+        .await
+        .unwrap();
+    assert!(fin_self.ends_with("/page"), "final: {fin_self}");
+}

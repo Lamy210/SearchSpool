@@ -65,14 +65,17 @@ impl SearchBackend for HexBackend {
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let ra = super::retry_after_header(&resp);
                 return Err(BackendError::RateLimited {
-                    retry_after_secs: ra.and_then(|v| v.trim().parse().ok()),
+                    retry_after_secs: ra.and_then(|v| super::parse_retry_after(&v)),
                 });
+            }
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Err(BackendError::Empty);
             }
             if !status.is_success() {
                 return Err(super::status_error(status, None));
             }
             // Hex payloads embed full release histories: cap at 2 MiB.
-            let bytes = super::read_capped(resp, 2_000_000).await?;
+            let bytes = super::read_capped(resp, 8_000_000).await?; // payloads embed full release histories
             let parsed: Vec<HexPackage> = serde_json::from_slice(&bytes)
                 .map_err(|e| BackendError::Parse(format!("hex json: {e}")))?;
             let mut out: Vec<SearchResult> = parsed

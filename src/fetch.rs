@@ -643,9 +643,14 @@ impl Fetcher {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_string();
-            if let Some(len) = resp.content_length() {
-                if len > max_bytes as u64 {
-                    return Err("response too large (declared length over cap)".into());
+            // Declared-length pre-check (skipped for HEAD resolution: a
+            // HEAD response's Content-Length describes the GET body that
+            // we deliberately do not transfer — round-2 HIGH).
+            if !head_only {
+                if let Some(len) = resp.content_length() {
+                    if len > max_bytes as u64 {
+                        return Err("response too large (declared length over cap)".into());
+                    }
                 }
             }
             if head_only {

@@ -78,7 +78,7 @@ Notes & honesty labels:
   L1 invalidated every iteration) p50 0.009 ms — both far under the 20 ms
   target on this machine, but this is a 1-page in-memory/empty-ish DB;
   cold-cache behaviour at 100MB+ scale remains unmeasured.
-- Synthetic nDCG (1-case corpus) proves the fusion code path improves
+- Synthetic nDCG (4-case synthetic corpus: en/ja/github/versioned) proves the fusion code path improves
   over a single adversarially-ranked list; it is **not** evidence about
   web ranking quality. The 40–60-query pooled golden set with ja/en
   strata, qrels and must-include snippets is roadmap P1

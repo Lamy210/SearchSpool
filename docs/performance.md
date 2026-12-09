@@ -14,7 +14,7 @@ not passed.
 | Fast search P95 | ≤ 2 s | Live local SearXNG (Docker, same machine): cold 235–291 ms (3 runs, EN queries), deep bench 328 ms; ja query 720 ms. WAN/Brave/Tavily latency still unverified | 🟡 verified-local only |
 | Default search output | ≤ 1,500 tokens | enforced structurally (estimator conservative: CJK 1 tok/char) | ✅ by construction + tests |
 | Token reduction vs raw HTML | ≥ 50% | bench fixture: extracted 96.6% fewer tokens than raw HTML; highlights same (already under budget) | ✅ fixture-specific |
-| nDCG@10 vs baseline | ≥ 95% | synthetic corpus: fused 0.691 vs single-backend 0.591 (ratio 1.17) — **not web evidence** | 🟡 golden set P1 |
+| nDCG@10 vs baseline | ≥ 95% | synthetic 4-case: fused 0.887 vs single-backend 0.436 (ratio 2.03) — **not web evidence**
 | Parallel agents | 30 | batch30 identical AND distinct cache queries OK (0.1–0.4 ms local, 3 runs); singleflight coalescing proven vs mock (search 8→1, fetch 8→1, robots 1) | ✅ local; distinct-query live soak ⚠ |
 | 24 h continuous | pass | not run | ⚠️ |
 | Mandatory API cost | ¥0 | no key required to run; optional Brave key off unless configured | ✅ |

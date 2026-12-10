@@ -1606,11 +1606,15 @@ impl Engine {
                             cache.update_validators(&page.canonical, fetched.etag.as_deref(), fetched.last_modified.as_deref(), fetched.vary.as_deref());
                         }
                         // The 304's Cache-Control may impose (or lift)
-                        // revalidation demand on the stored copy.
-                        cache.set_must_revalidate(
-                            &page.canonical,
-                            fetched.cache_no_cache() || fetched.cache_must_revalidate(),
-                        );
+                        // revalidation demand on the stored copy. A bare
+                        // 304 without Cache-Control retains the stored
+                        // demand (RFC 9111 stored-response updating).
+                        if fetched.cache_control.is_some() {
+                            cache.set_must_revalidate(
+                                &page.canonical,
+                                fetched.cache_no_cache() || fetched.cache_must_revalidate(),
+                            );
+                        }
                         // no-cache on a 304: stored response must be revalidated
                         // before every use -> expire immediately (ttl 0).
                         let ttl = if fetched.cache_no_cache() {

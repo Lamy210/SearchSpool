@@ -47,8 +47,12 @@ impl Fetched {
     /// `must-revalidate` (or `proxy-revalidate` for shared caches): once
     /// stale, the response MUST be revalidated before use — stale-if-error
     /// serving is therefore forbidden for such rows (ADR-0014 addendum).
+    /// `s-maxage` also implies `proxy-revalidate` for shared caches
+    /// (RFC 9111 §5.2.2.9) — the daemon is one, so it counts too.
     pub fn cache_must_revalidate(&self) -> bool {
-        self.has_directive("must-revalidate") || self.has_directive("proxy-revalidate")
+        self.has_directive("must-revalidate")
+            || self.has_directive("proxy-revalidate")
+            || self.has_directive("s-maxage")
     }
     /// `private`: response is for a single user; a shared cache must not
     /// store it. The daemon is a potentially shared cache, so treat it
@@ -1039,6 +1043,8 @@ mod tests {
         // s-maxage wins over max-age for shared caches.
         assert_eq!(f(Some("max-age=60, s-maxage=5")).cache_max_age(), Some(5));
         assert_eq!(f(Some("s-maxage=7")).cache_max_age(), Some(7));
+        // s-maxage implies proxy-revalidate for shared caches.
+        assert!(f(Some("s-maxage=7")).cache_must_revalidate());
         // Case/space insensitivity; absent header -> none of the flags.
         assert!(f(Some(" Must-Revalidate , MAX-AGE=3")).cache_must_revalidate());
         let n = f(None);

@@ -293,9 +293,14 @@ golden_by_category papers:   total=30  ok=30 ok_rate=1.000 hit_at10_ok=0.700
 
 Official-API categories carried the set again (pkg-docs ok on 34
 package queries). Docs representative rate remains unverified
-(upstream-bound). New arxiv-titled papers queries hit@10 0.700 vs
-0.267 for the original generic papers set — title-specific queries
-match arXiv results far better; indication only (single window).
+(upstream-bound). Papers aggregate hit@10 was 0.700 (21/30 across
+old+new sets; no subset comparison is claimed — the earlier 0.267
+was a different window). Disclosure: this run used the
+pre-cherry-pick stacked tree (rev 3357b67 binary), predating the
+merged pkg-docs bucketing and Tor cache-check fixes, and its dataset
+included 3 packages rows duplicating originals (since replaced in
+this change) — read the numbers as that tree/window's record, not
+HEAD evidence.
 
 ## Before/after protocol (for future changes)
 

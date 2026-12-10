@@ -939,8 +939,8 @@ mod tests {
     use super::*;
     #[test]
     fn golden_dataset_shape() {
-        // Change 011: dataset expanded 110 -> 215 (ids unique, categories
-        // within the known set, every row has an expectation).
+        // Change 011: dataset expanded 110 -> 215 (ids sequential/unique,
+        // categories within the known set, queries unique, expectations).
         let text = std::fs::read_to_string("tests/golden/queries.jsonl").unwrap();
         let qs = parse_golden(&text).unwrap();
         assert_eq!(
@@ -961,6 +961,24 @@ mod tests {
             assert!(
                 qs.iter().any(|q| q.category == cat),
                 "missing category {cat}"
+            );
+        }
+        // Exclusivity + sequential ids + unique normalized queries:
+        // an unknown category would silently bucket as General.
+        let known = ["docs", "packages", "papers", "github", "general"];
+        let mut queries_seen = std::collections::HashSet::new();
+        for (i, q) in qs.iter().enumerate() {
+            assert!(
+                known.contains(&q.category.as_str()),
+                "{} unknown category {}",
+                q.id,
+                q.category
+            );
+            assert_eq!(q.id, format!("g{:03}", i + 1), "ids must be sequential");
+            assert!(
+                queries_seen.insert(q.query.trim().to_lowercase()),
+                "duplicate query {}",
+                q.id
             );
         }
         assert!(qs.iter().filter(|q| q.doc_version.is_some()).count() >= 20);

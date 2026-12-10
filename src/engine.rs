@@ -2036,6 +2036,11 @@ impl Engine {
                         .map_err(|_| crate::singleflight::LEADER_CANCELLED.to_string())?
                         .map_err(|e| format!("extraction task failed: {e}"))?;
                         (ex.title, ex.text)
+                    } else if fetched.content_type.contains("application/pdf") {
+                        (
+                            final_url.clone(),
+                            extract::extract_pdf_text(&fetched.body),
+                        )
                     } else {
                         (
                             final_url.clone(),
@@ -2043,6 +2048,9 @@ impl Engine {
                         )
                     };
                     if text.trim().is_empty() {
+                        if fetched.content_type.contains("application/pdf") {
+                            return Err("PDF yielded no readable text (scanned/image PDF?). SearchSpool does not OCR.".into());
+                        }
                         return Err("page yielded no readable text (script-heavy/SPA page?). SearchSpool does not render JavaScript.".into());
                     }
                     if !fetched.cache_do_not_store() {

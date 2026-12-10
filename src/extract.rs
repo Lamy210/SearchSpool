@@ -8,6 +8,245 @@ pub struct ExtractedPage {
     pub published: Option<String>,
 }
 
+/// Extract text from a PDF's content streams (change 015): scans for
+/// stream...endstream blocks, inflates FlateDecode when present
+/// (8 MiB decompressed cap), and collects Tj / TJ / ' / " text-showing
+/// strings (literal and hex). No OCR — image-only PDFs yield "".
+pub fn extract_pdf_text(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i + 6 <= bytes.len() {
+        if &bytes[i..i + 6] == b"stream" {
+            let mut start = i + 6;
+            if bytes.get(start) == Some(&b'\r') {
+                start += 1;
+            }
+            if bytes.get(start) == Some(&b'\n') {
+                start += 1;
+            }
+            let end = find_subslice(&bytes[start..], b"endstream")
+                .map(|e| start + e)
+                .unwrap_or(bytes.len());
+            let raw = trim_end_crlf(&bytes[start..end]);
+            let content = inflate_maybe(raw);
+            parse_pdf_content(&content, &mut out);
+            i = end + 9;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn trim_end_crlf(mut b: &[u8]) -> &[u8] {
+    while matches!(b.last(), Some(b'\n') | Some(b'\r')) {
+        b = &b[..b.len() - 1];
+    }
+    b
+}
+
+fn inflate_maybe(raw: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    const CAP: u64 = 8 * 1024 * 1024;
+    let mut v = Vec::new();
+    let ok = flate2::read::ZlibDecoder::new(raw)
+        .take(CAP + 1)
+        .read_to_end(&mut v)
+        .is_ok();
+    if !ok || v.is_empty() {
+        let mut v2 = Vec::new();
+        if flate2::read::DeflateDecoder::new(raw)
+            .take(CAP + 1)
+            .read_to_end(&mut v2)
+            .is_ok()
+            && !v2.is_empty()
+        {
+            return v2;
+        }
+    }
+    if v.is_empty() {
+        raw.to_vec()
+    } else {
+        v
+    }
+}
+
+fn pdf_string_bytes(raw: &[u8]) -> String {
+    // UTF-16BE with BOM (common in PDF metadata/hex strings).
+    if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+        let units: Vec<u16> = raw[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(raw).into_owned()
+}
+
+/// Parse one content stream: collect literal/hex strings shown via
+/// Tj/TJ/'/" operators, newlines on T*/Td/TD. Best-effort by design.
+fn parse_pdf_content(content: &[u8], out: &mut String) {
+    let is_ws = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0C | 0);
+    let mut i = 0usize;
+    let mut pending: Vec<String> = Vec::new();
+    let mut in_array = false;
+    while i < content.len() {
+        let b = content[i];
+        if b == b'%' {
+            while i < content.len() && content[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'(' {
+            let (s, next) = parse_literal_string(content, i);
+            if in_array {
+                pending.push(s);
+            } else {
+                pending = vec![s];
+            }
+            i = next;
+            continue;
+        }
+        if b == b'<' && content.get(i + 1) != Some(&b'<') {
+            match content[i + 1..].iter().position(|&c| c == b'>') {
+                Some(rel) => {
+                    let hex: Vec<u8> = content[i + 1..i + 1 + rel]
+                        .iter()
+                        .filter(|c| c.is_ascii_hexdigit())
+                        .cloned()
+                        .collect();
+                    let mut bytes = Vec::new();
+                    let mut j = 0;
+                    while j + 1 < hex.len() {
+                        let hi = (hex[j] as char).to_digit(16).unwrap_or(0) as u8;
+                        let lo = (hex[j + 1] as char).to_digit(16).unwrap_or(0) as u8;
+                        bytes.push((hi << 4) | lo);
+                        j += 2;
+                    }
+                    let s = pdf_string_bytes(&bytes);
+                    if in_array {
+                        pending.push(s);
+                    } else {
+                        pending = vec![s];
+                    }
+                    i = i + 1 + rel + 1;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        if b == b'[' {
+            in_array = true;
+            pending.clear();
+            i += 1;
+            continue;
+        }
+        if b == b']' {
+            in_array = false;
+            i += 1;
+            continue;
+        }
+        if is_ws(b) {
+            i += 1;
+            continue;
+        }
+        // Operator token (letters, *, ', ").
+        let start = i;
+        while i < content.len()
+            && !is_ws(content[i])
+            && !matches!(content[i], b'(' | b'<' | b'[' | b']' | b'>' | b'%')
+        {
+            i += 1;
+        }
+        let op = &content[start..i];
+        match op {
+            b"Tj" | b"'" | b"\"" => {
+                if !pending.is_empty() {
+                    out.push_str(&pending.join(" "));
+                    out.push('\n');
+                    pending.clear();
+                }
+            }
+            b"TJ" => {
+                if !pending.is_empty() {
+                    out.push_str(&pending.join(""));
+                    out.push('\n');
+                    pending.clear();
+                }
+            }
+            b"T*" | b"Td" | b"TD" => {
+                out.push('\n');
+                pending.clear();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Parse a PDF literal string starting at `(`; returns (text, next index).
+fn parse_literal_string(b: &[u8], mut i: usize) -> (String, usize) {
+    i += 1; // consume (
+    let mut depth = 1usize;
+    let mut out: Vec<u8> = Vec::new();
+    while i < b.len() {
+        match b[i] {
+            b'\\' => {
+                i += 1;
+                match b.get(i) {
+                    Some(b'n') => out.push(b'\n'),
+                    Some(b'r') => out.push(b'\r'),
+                    Some(b't') => out.push(b'\t'),
+                    Some(b'b') => out.push(0x08),
+                    Some(b'f') => out.push(0x0C),
+                    Some(c @ (b'(' | b')' | b'\\')) => out.push(*c),
+                    Some(c) => {
+                        if c.is_ascii_digit() {
+                            let mut val: u32 = (*c - b'0') as u32;
+                            for _ in 0..2 {
+                                match b.get(i + 1) {
+                                    Some(d) if d.is_ascii_digit() => {
+                                        val = val * 8 + (*d - b'0') as u32;
+                                        i += 1;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            out.push(val as u8);
+                        } else {
+                            out.push(*c);
+                        }
+                    }
+                    None => {}
+                }
+                i += 1;
+            }
+            b'(' => {
+                depth += 1;
+                out.push(b'(');
+                i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    break;
+                }
+                out.push(b')');
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    (pdf_string_bytes(&out), i)
+}
+
 /// Extract main content as markdown-ish plain text.
 /// Primary: dom_smoothie (Readability port). Fallback: strip boilerplate
 /// tags and take <main>/<article>/body. Code blocks, tables and headings
@@ -807,5 +1046,54 @@ mod tests {
         let html = "<html><body><article><table><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>2</td></tr></table><p>Some explanatory paragraph about the table contents here.</p></article></body></html>";
         let ex = extract_html(html, "https://example.com/t");
         assert!(ex.text.contains("a | 1"), "text: {}", ex.text);
+    }
+}
+
+#[cfg(test)]
+mod pdf_tests {
+    use super::*;
+    fn pdf_with_stream(stream: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(b"%PDF-1.4\n1 0 obj\n<< /Length ");
+        v.extend_from_slice(stream.len().to_string().as_bytes());
+        v.extend_from_slice(b" >>\nstream\n");
+        v.extend_from_slice(stream);
+        v.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+        v
+    }
+    #[test]
+    fn extracts_tj_and_tj_array_uncompressed() {
+        let content = b"BT (Hello) Tj [(Wor) 10 (ld)] TJ (again) ' ET";
+        let pdf = pdf_with_stream(content);
+        let text = extract_pdf_text(&pdf);
+        assert!(text.contains("Hello"), "{text}");
+        assert!(text.contains("World"), "{text}");
+        assert!(text.contains("again"), "{text}");
+    }
+    #[test]
+    fn extracts_flate_stream_and_hex() {
+        use std::io::Write;
+        let content = b"BT <48656C6C6F> Tj (flate) Tj ET";
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(content).unwrap();
+        let comp = enc.finish().unwrap();
+        let text = extract_pdf_text(&pdf_with_stream(&comp));
+        assert!(text.contains("Hello"), "{text}");
+        assert!(text.contains("flate"), "{text}");
+    }
+    #[test]
+    fn literal_string_escapes() {
+        let content: Vec<u8> = [
+            b"BT (a ".as_slice(),
+            &[92u8],
+            b"120 b ".as_slice(),
+            &[92u8],
+            b"(c".as_slice(),
+            &[92u8],
+            b")) Tj ET".as_slice(),
+        ]
+        .concat();
+        let text = extract_pdf_text(&pdf_with_stream(&content));
+        assert!(text.contains("a P b (c)"), "{text}");
     }
 }

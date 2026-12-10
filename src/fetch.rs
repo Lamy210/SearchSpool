@@ -895,6 +895,9 @@ impl Fetcher {
                 || ctype.contains("text/yaml")
                 || ctype.contains("application/yaml")
                 || ctype.contains("application/x-yaml")
+                // PDF: bytes pass through untouched (extractor handles
+                // streams); still decoded-size capped like everything.
+                || ctype.contains("application/pdf")
                 // XML text (sitemaps for docs discovery, Atom/RSS):
                 // still size-capped and served as untrusted data.
                 || ctype.contains("application/xml")

@@ -107,6 +107,12 @@ async fn start_mock() -> MockServer {
                         "<urlset><url><loc>https://example.com/sitemap-entry</loc></url></urlset>"
                             .to_string(),
                     )
+                } else if path.starts_with("/pdfdoc") {
+                    (
+                        "200 OK",
+                        "application/pdf",
+                        "%PDF-1.4\n1 0 obj\n<< /Length 44 >>\nstream\nBT (HelloPdfWorld) Tj ET\nendstream\nendobj\n%%EOF".to_string(),
+                    )
                 } else if path.starts_with("/nocachepage")
                     || path.starts_with("/privatepage")
                     || path.starts_with("/mustrevpage")
@@ -1509,6 +1515,7 @@ async fn prf_extra_fanout_only_when_enabled() {
 }
 
 #[tokio::test]
+<<<<<<< HEAD
 async fn prf_off_by_default_no_extra_fanout() {
     // Control for prf_extra_fanout_only_when_enabled: with PRF off the
     // leader must not run the expansion fan-out (no marker; backend
@@ -1641,4 +1648,16 @@ async fn tor_success_path_via_fake_socks5h() {
             .any(|t| t == "atyp=3 example.test:" || t.starts_with("atyp=3 example.test:")),
         "CONNECT must arrive in domain form (no local DNS): {targets:?}"
     );
+||||||| parent of a88a087 (feat(pdf): text-layer PDF extraction via content-stream parser)
+=======
+async fn web_fetch_extracts_pdf_text() {
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let url = format!("{}/pdfdoc", mock.base);
+    let out = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(out.text.contains("HelloPdfWorld"), "{}", out.text);
+>>>>>>> a88a087 (feat(pdf): text-layer PDF extraction via content-stream parser)
 }

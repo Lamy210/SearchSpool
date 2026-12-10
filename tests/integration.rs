@@ -100,6 +100,11 @@ async fn start_mock() -> MockServer {
                     } else {
                         ("200 OK", "text/html", page_html())
                     }
+                } else if path.starts_with("/nocachepage")
+                    || path.starts_with("/privatepage")
+                    || path.starts_with("/mustrevpage")
+                {
+                    ("200 OK", "text/html", page_html())
                 } else if path.starts_with("/nostore") {
                     nhits.fetch_add(1, Ordering::SeqCst);
                     ("200 OK", "text/html", page_html())
@@ -138,6 +143,12 @@ async fn start_mock() -> MockServer {
                     "ETag: \"v1\"\r\nCache-Control: max-age=3600\r\n"
                 } else if path.starts_with("/nostore") {
                     "Cache-Control: no-store\r\n"
+                } else if path.starts_with("/nocachepage") {
+                    "Cache-Control: no-cache\r\n"
+                } else if path.starts_with("/privatepage") {
+                    "Cache-Control: private, max-age=3600\r\n"
+                } else if path.starts_with("/mustrevpage") {
+                    "Cache-Control: max-age=3600, must-revalidate\r\n"
                 } else {
                     ""
                 };
@@ -349,6 +360,7 @@ async fn conditional_get_revalidates_expired_cache() {
         provider: "web_fetch",
         policy_fp: &fp,
         vary: None,
+        must_revalidate: false,
     });
     let out = engine
         .web_fetch(&url, None, Some(1000), None)
@@ -584,6 +596,7 @@ async fn policy_mismatched_cache_rows_are_never_served() {
         provider: "web_fetch",
         policy_fp: "bogus-policy-from-lax-era",
         vary: None,
+        must_revalidate: false,
     });
     let out = engine
         .web_fetch(&url, None, Some(1000), None)
@@ -634,6 +647,7 @@ async fn search_cache_and_fts_respect_policy_change_same_db() {
             provider: "web_fetch",
             policy_fp: &fp_a,
             vary: None,
+            must_revalidate: false,
         });
         let out = engine
             .web_search(
@@ -741,6 +755,7 @@ async fn no_store_on_304_purges_cached_copy() {
         provider: "web_fetch",
         policy_fp: &fp,
         vary: None,
+        must_revalidate: false,
     });
     let err = engine
         .web_fetch(&url, None, Some(1000), None)
@@ -960,6 +975,7 @@ async fn stale_if_error_serves_expired_search_and_fetch() {
         provider: "web_fetch",
         policy_fp: &fp,
         vary: None,
+        must_revalidate: false,
     });
     let out = engine.web_fetch(url, None, Some(1000), None).await.unwrap();
     assert!(out.text.contains("STALEFETCHBODY"), "{}", out.text);
@@ -1015,6 +1031,7 @@ async fn explicit_robots_disallow_never_serves_stale() {
         provider: "web_fetch",
         policy_fp: &fp,
         vary: None,
+        must_revalidate: false,
     });
     let err = engine
         .web_fetch(&url, None, Some(1000), None)
@@ -1061,5 +1078,86 @@ async fn fast_github_falls_back_to_official_api_when_web_empty() {
             .any(|t| t.starts_with("github-api:ok")),
         "{:?}",
         out.backend_trace
+    );
+}
+
+#[tokio::test]
+async fn must_revalidate_and_vary_star_never_serve_stale() {
+    // Lane A: persisted reuse constraints are hard exclusions from
+    // stale-if-error, even when the error is transient (dead origin).
+    let cfg = Config {
+        searxng_urls: vec!["http://127.0.0.1:59995".into()],
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let fp = searchspool::cache::policy_fingerprint(&engine.cfg);
+    for (path, mr, vary) in [("/mr-page", true, None), ("/vary-star", false, Some("*"))] {
+        let url = format!("http://127.0.0.1:59995{path}");
+        let canon = searchspool::urlutil::fetch_key(&url);
+        engine.cache().put_page_full(&searchspool::cache::PagePut {
+            url: &url,
+            canonical: &canon,
+            title: "Constrained",
+            text: "CONSTRAINEDBODY must never be served stale",
+            raw: b"seed",
+            ttl_secs: -3600,
+            etag: None,
+            last_modified: None,
+            provider: "web_fetch",
+            policy_fp: &fp,
+            vary,
+            must_revalidate: mr,
+        });
+        let err = engine
+            .web_fetch(&url, None, Some(1000), None)
+            .await
+            .unwrap_err();
+        assert!(!err.contains("CONSTRAINEDBODY"), "{path}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn cache_control_constraints_persisted_from_origin() {
+    // Lane A: no-cache/must-revalidate flags persist to the cache row;
+    // `private` responses are not stored at all (shared-cache rule).
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+
+    let nocache_url = format!("{}/nocachepage", mock.base);
+    let out = engine
+        .web_fetch(&nocache_url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(out.text.contains("Tokio"), "{}", out.text);
+    let canon = searchspool::urlutil::fetch_key(&nocache_url);
+    let row = engine
+        .cache()
+        .get_page_any(&canon)
+        .expect("no-cache stored");
+    assert!(row.must_revalidate, "no-cache must persist must_revalidate");
+
+    let mustrev_url = format!("{}/mustrevpage", mock.base);
+    engine
+        .web_fetch(&mustrev_url, None, Some(1000), None)
+        .await
+        .unwrap();
+    let canon = searchspool::urlutil::fetch_key(&mustrev_url);
+    let row = engine
+        .cache()
+        .get_page_any(&canon)
+        .expect("must-revalidate stored");
+    assert!(row.must_revalidate);
+
+    let private_url = format!("{}/privatepage", mock.base);
+    let out = engine
+        .web_fetch(&private_url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(out.text.contains("Tokio"), "{}", out.text);
+    let canon = searchspool::urlutil::fetch_key(&private_url);
+    assert!(
+        engine.cache().get_page_any(&canon).is_none(),
+        "private response must not be persisted in a shared cache"
     );
 }

@@ -58,6 +58,10 @@ pub struct CachedPage {
     /// never served (see policy_fingerprint). Empty = legacy (refused).
     pub policy_fp: String,
     pub vary: Option<String>,
+    /// Origin demanded revalidation before reuse once stale
+    /// (`no-cache` / `must-revalidate` / `proxy-revalidate`): such rows
+    /// are NEVER eligible for stale-if-error serving (ADR-0014).
+    pub must_revalidate: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -114,6 +118,10 @@ fn migrate_pages_schema(conn: &Connection) -> Result<()> {
             "ALTER TABLE pages ADD COLUMN policy_fp TEXT NOT NULL DEFAULT ''",
         ),
         ("vary", "ALTER TABLE pages ADD COLUMN vary TEXT"),
+        (
+            "must_revalidate",
+            "ALTER TABLE pages ADD COLUMN must_revalidate INTEGER NOT NULL DEFAULT 0",
+        ),
     ] {
         if !cols.iter().any(|c| c == name) {
             conn.execute(ddl, [])?;
@@ -135,6 +143,7 @@ pub struct PagePut<'a> {
     pub provider: &'a str,
     pub policy_fp: &'a str,
     pub vary: Option<&'a str>,
+    pub must_revalidate: bool,
 }
 
 type PageRow = (
@@ -148,6 +157,7 @@ type PageRow = (
     String,
     String,
     Option<String>,
+    i64,
 );
 
 /// Fingerprint of the fetch security posture. Pages stamped with a
@@ -229,7 +239,7 @@ impl SearchCache {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(
             "CREATE TABLE pages(canonical TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL,
-                text_zstd BLOB NOT NULL, raw_hash BLOB NOT NULL, fetched_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, etag TEXT, last_modified TEXT, provider TEXT NOT NULL DEFAULT 'web_fetch', policy_fp TEXT NOT NULL DEFAULT '', vary TEXT);
+                text_zstd BLOB NOT NULL, raw_hash BLOB NOT NULL, fetched_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, etag TEXT, last_modified TEXT, provider TEXT NOT NULL DEFAULT 'web_fetch', policy_fp TEXT NOT NULL DEFAULT '', vary TEXT, must_revalidate INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE searches(query_key TEXT PRIMARY KEY, results_zstd BLOB NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
              CREATE VIRTUAL TABLE pages_fts USING fts5(canonical UNINDEXED, title, text, tokenize='trigram'); CREATE TABLE aliases(requested TEXT PRIMARY KEY, final TEXT NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
@@ -341,6 +351,7 @@ impl SearchCache {
             provider,
             policy_fp,
             vary,
+            must_revalidate,
         ) = row;
         let text = String::from_utf8(zstd_decompress(&blob).ok()?).ok()?;
         Some(std::sync::Arc::new(CachedPage {
@@ -355,6 +366,7 @@ impl SearchCache {
             provider,
             policy_fp,
             vary,
+            must_revalidate: must_revalidate != 0,
         }))
     }
 
@@ -366,9 +378,9 @@ impl SearchCache {
         let row = {
             let conn = self.db.lock().ok()?;
             let sql = if only_fresh {
-                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary FROM pages WHERE canonical=?1 AND expires_at>?2"
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate FROM pages WHERE canonical=?1 AND expires_at>?2"
             } else {
-                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary FROM pages WHERE canonical=?1"
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate FROM pages WHERE canonical=?1"
             };
             let get = |r: &rusqlite::Row| -> rusqlite::Result<PageRow> {
                 Ok((
@@ -383,6 +395,7 @@ impl SearchCache {
                         .unwrap_or_else(|| "web_fetch".to_string()),
                     r.get::<_, Option<String>>(8)?.unwrap_or_default(),
                     r.get(9)?,
+                    r.get::<_, i64>(10).unwrap_or(0),
                 ))
             };
             if only_fresh {
@@ -425,6 +438,18 @@ impl SearchCache {
         self.l1_page
             .insert(canonical.to_string(), (page.clone(), page.expires_at));
         Some(page)
+    }
+
+    /// Persist the origin's revalidation demand after a 304 (the 304's
+    /// Cache-Control may add/remove must-revalidate semantics for the
+    /// stored copy). L1 is refreshed by the following touch_page.
+    pub fn set_must_revalidate(&self, canonical: &str, must_revalidate: bool) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "UPDATE pages SET must_revalidate=?1 WHERE canonical=?2",
+                params![i64::from(must_revalidate), canonical],
+            );
+        }
     }
 
     /// Update stored validators after a 304 that carried new ones.
@@ -624,6 +649,7 @@ impl SearchCache {
             provider: "web_fetch",
             policy_fp: "", // legacy wrapper: engine passes the real fingerprint
             vary: None,
+            must_revalidate: false,
         });
     }
 
@@ -640,6 +666,7 @@ impl SearchCache {
             provider,
             policy_fp,
             vary,
+            must_revalidate,
         ) = (
             page.url,
             page.canonical,
@@ -652,6 +679,7 @@ impl SearchCache {
             page.provider,
             page.policy_fp,
             page.vary,
+            page.must_revalidate,
         );
         let raw_hash = blake3::hash(raw).as_bytes().to_vec();
         let Ok(comp) = zstd_compress(text.as_bytes()) else {
@@ -668,8 +696,8 @@ impl SearchCache {
                 .unwrap_or(false);
             if same {
                 let _ = conn.execute(
-                    "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6, policy_fp=?7, vary=COALESCE(?8,vary) WHERE canonical=?3",
-                    params![now, now + ttl_secs, canonical, etag, last_modified, provider, policy_fp, vary],
+                    "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6, policy_fp=?7, vary=COALESCE(?8,vary), must_revalidate=?9 WHERE canonical=?3",
+                    params![now, now + ttl_secs, canonical, etag, last_modified, provider, policy_fp, vary, i64::from(must_revalidate)],
                 );
                 // Release the DB lock BEFORE re-reading the row (the mutex
                 // is not reentrant — querying under the held lock deadlocks).
@@ -693,8 +721,8 @@ impl SearchCache {
                 let tx = tx;
                 let mut failed = false;
                 if let Err(e) = tx.execute(
-                    "INSERT OR REPLACE INTO pages(canonical,url,title,text_zstd,raw_hash,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-                    params![canonical, url, title, comp, raw_hash, now, now + ttl_secs, etag, last_modified, provider, policy_fp, vary],
+                    "INSERT OR REPLACE INTO pages(canonical,url,title,text_zstd,raw_hash,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                    params![canonical, url, title, comp, raw_hash, now, now + ttl_secs, etag, last_modified, provider, policy_fp, vary, i64::from(must_revalidate)],
                 ) {
                     tracing::warn!("page cache INSERT failed: {e}");
                     failed = true;
@@ -738,6 +766,7 @@ impl SearchCache {
                     provider: provider.to_string(),
                     policy_fp: policy_fp.to_string(),
                     vary: vary.map(|s| s.to_string()),
+                    must_revalidate,
                 }),
                 now + ttl_secs,
             ),
@@ -885,6 +914,44 @@ mod tests {
         let hits = c.search_pages("tokio async", 5);
         assert!(hits.contains(&canon), "fts hits: {hits:?}");
         assert_eq!(c.stats().pages, 1);
+    }
+    #[test]
+    fn must_revalidate_persists_across_put_and_update() {
+        // Lane A: origin revalidation demand is persisted (DB + L1) so
+        // stale-if-error can hard-exclude such rows (ADR-0014).
+        let c = SearchCache::open_in_memory().unwrap();
+        let url = "https://example.com/nc";
+        let canon = crate::urlutil::canonicalize(url);
+        let put = |mr: bool, ttl: i64| {
+            c.put_page_full(&PagePut {
+                url,
+                canonical: &canon,
+                title: "NC",
+                text: "must revalidate body text",
+                raw: b"nc-raw",
+                ttl_secs: ttl,
+                etag: None,
+                last_modified: None,
+                provider: "web_fetch",
+                policy_fp: "fp",
+                vary: None,
+                must_revalidate: mr,
+            });
+        };
+        put(true, 0);
+        let got = c.get_page_any(&canon).unwrap();
+        assert!(got.must_revalidate);
+        // L1 invalidation forces the DB read path (persisted value).
+        c.invalidate_page_l1(&canon);
+        assert!(c.get_page_any(&canon).unwrap().must_revalidate);
+        // set_must_revalidate flips it (304 path).
+        c.set_must_revalidate(&canon, false);
+        c.invalidate_page_l1(&canon);
+        assert!(!c.get_page_any(&canon).unwrap().must_revalidate);
+        // Same-hash update path also updates the flag.
+        put(true, 3600);
+        c.invalidate_page_l1(&canon);
+        assert!(c.get_page_any(&canon).unwrap().must_revalidate);
     }
     #[test]
     fn capacity_eviction_removes_oldest_pages() {

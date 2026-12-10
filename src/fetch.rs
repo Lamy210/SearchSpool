@@ -21,32 +21,57 @@ pub struct Fetched {
 }
 
 impl Fetched {
-    pub fn cache_no_cache(&self) -> bool {
+    /// True when `Cache-Control` contains directive `name` (token before
+    /// any `=value`, case-insensitive).
+    fn has_directive(&self, name: &str) -> bool {
         self.cache_control
             .as_deref()
             .map(|cc| {
-                cc.split(',')
-                    .any(|d| d.trim().eq_ignore_ascii_case("no-cache"))
+                cc.split(',').any(|d| {
+                    d.trim()
+                        .split('=')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .eq_ignore_ascii_case(name)
+                })
             })
             .unwrap_or(false)
+    }
+    pub fn cache_no_cache(&self) -> bool {
+        self.has_directive("no-cache")
     }
     pub fn cache_no_store(&self) -> bool {
-        self.cache_control
-            .as_deref()
-            .map(|cc| {
-                cc.split(',')
-                    .any(|d| d.trim().eq_ignore_ascii_case("no-store"))
-            })
-            .unwrap_or(false)
+        self.has_directive("no-store")
     }
+    /// `must-revalidate` (or `proxy-revalidate` for shared caches): once
+    /// stale, the response MUST be revalidated before use — stale-if-error
+    /// serving is therefore forbidden for such rows (ADR-0014 addendum).
+    pub fn cache_must_revalidate(&self) -> bool {
+        self.has_directive("must-revalidate") || self.has_directive("proxy-revalidate")
+    }
+    /// `private`: response is for a single user; a shared cache must not
+    /// store it. The daemon is a potentially shared cache, so treat it
+    /// like `no-store` for persistence.
+    pub fn cache_private(&self) -> bool {
+        self.has_directive("private")
+    }
+    /// Persisting this response is forbidden (`no-store` or `private`).
+    pub fn cache_do_not_store(&self) -> bool {
+        self.cache_no_store() || self.cache_private()
+    }
+    /// Effective freshness lifetime: `s-maxage` wins over `max-age` for
+    /// shared caches (the daemon), per RFC 9111 §5.2.2.3.
     pub fn cache_max_age(&self) -> Option<i64> {
         let cc = self.cache_control.as_deref()?;
-        for d in cc.split(',') {
-            let lower = d.trim().to_ascii_lowercase().replace(' ', "");
-            if let Some(v) = lower.strip_prefix("max-age=") {
-                let v = v.trim_matches('"');
-                if let Ok(n) = v.parse::<i64>() {
-                    return Some(n.max(0));
+        for key in ["s-maxage=", "max-age="] {
+            for d in cc.split(',') {
+                let lower = d.trim().to_ascii_lowercase().replace(' ', "");
+                if let Some(v) = lower.strip_prefix(key) {
+                    let v = v.trim_matches('"');
+                    if let Ok(n) = v.parse::<i64>() {
+                        return Some(n.max(0));
+                    }
                 }
             }
         }
@@ -986,6 +1011,41 @@ mod tests {
         );
         assert!(is_blocked_ip("::ffff:10.0.0.1".parse().unwrap()));
     }
+    #[test]
+    fn cache_control_directives_parsed() {
+        let f = |cc: Option<&str>| {
+            Fetched::new(
+                "https://e.example/".into(),
+                vec![],
+                "text/html".into(),
+                true,
+                None,
+                None,
+                cc.map(|s| s.to_string()),
+                None,
+            )
+        };
+        let x = f(Some("max-age=60, must-revalidate"));
+        assert!(x.cache_must_revalidate());
+        assert!(!x.cache_no_cache() && !x.cache_do_not_store());
+        assert_eq!(x.cache_max_age(), Some(60));
+        assert!(f(Some("proxy-revalidate")).cache_must_revalidate());
+        assert!(f(Some("no-cache")).cache_no_cache());
+        assert!(!f(Some("no-cache=Set-Cookie")).cache_must_revalidate());
+        assert!(f(Some("no-cache=Set-Cookie")).cache_no_cache());
+        assert!(f(Some("private, max-age=3600")).cache_private());
+        assert!(f(Some("private")).cache_do_not_store());
+        assert!(f(Some("no-store")).cache_do_not_store());
+        // s-maxage wins over max-age for shared caches.
+        assert_eq!(f(Some("max-age=60, s-maxage=5")).cache_max_age(), Some(5));
+        assert_eq!(f(Some("s-maxage=7")).cache_max_age(), Some(7));
+        // Case/space insensitivity; absent header -> none of the flags.
+        assert!(f(Some(" Must-Revalidate , MAX-AGE=3")).cache_must_revalidate());
+        let n = f(None);
+        assert!(!n.cache_must_revalidate() && !n.cache_do_not_store());
+        assert_eq!(n.cache_max_age(), None);
+    }
+
     #[test]
     fn robots_outcome_rfc_mapping() {
         let ok = |txt: &str| {

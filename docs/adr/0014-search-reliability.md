@@ -55,7 +55,12 @@ breathing room (our token buckets were fixed-rate).
     this path (the origin is unreachable — that is the point); safety
     rests on fingerprint equality (same posture as at fetch time, when
     full checks passed) + literal `validate_url` of the stored final
-    URL. By contrast a still-fresh (within-TTL) copy is NOT served
+    URL. Persisted origin reuse constraints are hard exclusions
+    (addendum, Lane A): rows stored with `must_revalidate`
+    (`no-cache`/`must-revalidate`/`proxy-revalidate`) or `Vary: *`
+    are NEVER stale-served; `private` responses are not stored at
+    all (shared daemon cache), and `s-maxage` overrides `max-age`.
+    By contrast a still-fresh (within-TTL) copy is NOT served
     when revalidation cannot complete — fresh serving always requires
     successful policy rechecks; only expired copies may degrade to
     marked stale.

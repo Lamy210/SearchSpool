@@ -1550,6 +1550,15 @@ impl Engine {
                             // are skipped by design (origin unreachable).
                             let stale_eligible = fetch_stale_eligible(&e)
                                 && leader_page.as_ref().is_some_and(|pg| {
+                                    // Cache-reuse constraints persisted from
+                                    // the origin's Cache-Control/Vary are
+                                    // hard exclusions (Lane A): a
+                                    // must-revalidate copy must be
+                                    // revalidated successfully before ANY
+                                    // reuse, and Vary:* never reuses.
+                                    !pg.must_revalidate
+                                        && pg.vary.as_deref() != Some("*")
+                                        && {
                                     // Bounded staleness (review L2): never
                                     // serve arbitrarily old copies.
                                     crate::cache::now_secs() - pg.fetched_at
@@ -1562,6 +1571,7 @@ impl Engine {
                                         && url::Url::parse(&pg.url)
                                             .map(|u| fetcher.validate_url(&u).is_ok())
                                             .unwrap_or(false)
+                                        }
                                 });
                             if stale_eligible {
                                 if let Some(page) = &leader_page {
@@ -1585,15 +1595,22 @@ impl Engine {
                         if crate::urlutil::fetch_key(&fetched.final_url) != page.canonical {
                             return Err("304 for unexpected final URL (refusing to serve mismatched cache)".into());
                         }
-                        if fetched.cache_no_store() {
-                            // 304 carrying no-store: purge the stored copy and
-                            // refuse to serve it; the next fetch is unconditional.
+                        if fetched.cache_do_not_store() {
+                            // 304 carrying no-store/private: purge the stored
+                            // copy and refuse to serve it; the next fetch is
+                            // unconditional.
                             cache.evict_page(&page.canonical);
                             return Err("revalidation returned no-store; cached copy purged — retry".into());
                         }
                         if fetched.etag.is_some() || fetched.last_modified.is_some() || fetched.vary.is_some() {
                             cache.update_validators(&page.canonical, fetched.etag.as_deref(), fetched.last_modified.as_deref(), fetched.vary.as_deref());
                         }
+                        // The 304's Cache-Control may impose (or lift)
+                        // revalidation demand on the stored copy.
+                        cache.set_must_revalidate(
+                            &page.canonical,
+                            fetched.cache_no_cache() || fetched.cache_must_revalidate(),
+                        );
                         // no-cache on a 304: stored response must be revalidated
                         // before every use -> expire immediately (ttl 0).
                         let ttl = if fetched.cache_no_cache() {
@@ -1642,7 +1659,7 @@ impl Engine {
                     if text.trim().is_empty() {
                         return Err("page yielded no readable text (script-heavy/SPA page?). SearchSpool does not render JavaScript.".into());
                     }
-                    if !fetched.cache_no_store() {
+                    if !fetched.cache_do_not_store() {
                         let ttl = if fetched.cache_no_cache() {
                             0
                         } else {
@@ -1657,6 +1674,8 @@ impl Engine {
                         let etag = fetched.etag.clone();
                         let lm = fetched.last_modified.clone();
                         let f_vary = fetched.vary.clone();
+                        let f_must_revalidate =
+                            fetched.cache_no_cache() || fetched.cache_must_revalidate();
                         // DB write (zstd + transaction) off the reactor.
                         // AWAITED to completion (SQLite busy_timeout bounds
                         // it): the flight entry is released only after the
@@ -1664,7 +1683,7 @@ impl Engine {
                         // while a write is still queued (review MEDIUM-4B).
                         let req_canon = fetch_canon.clone();
                         let join = tokio::task::spawn_blocking(move || {
-                            put_cache.put_page_full(&crate::cache::PagePut { url: &f_url, canonical: &f_canon, title: &f_title, text: &f_text, raw: &raw_body, ttl_secs: ttl, etag: etag.as_deref(), last_modified: lm.as_deref(), provider: "web_fetch", policy_fp: &leader_policy, vary: f_vary.as_deref() });
+                            put_cache.put_page_full(&crate::cache::PagePut { url: &f_url, canonical: &f_canon, title: &f_title, text: &f_text, raw: &raw_body, ttl_secs: ttl, etag: etag.as_deref(), last_modified: lm.as_deref(), provider: "web_fetch", policy_fp: &leader_policy, vary: f_vary.as_deref(), must_revalidate: f_must_revalidate });
                             if f_canon != req_canon {
                                 put_cache.put_alias(&req_canon, &f_canon);
                             } else {

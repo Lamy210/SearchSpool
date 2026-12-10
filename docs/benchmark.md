@@ -207,6 +207,19 @@ prints both numbers on identical corpus so the comparison is
 repeatable. FTS remains the shipped path (ranked BM25 top-5 vs unranked
 scan; index cost is paid at insert, not query).
 
+Lane A cache-constraint fix (same change, pre-merge): origin
+`Cache-Control` reuse constraints (`must-revalidate`, `Vary: *`,
+`private`, `s-maxage`) are now persisted per page row; stale-if-error
+hard-excludes must-revalidate/Vary:* rows and private responses are
+never stored. Regression coverage: `cache_control_directives_parsed`,
+`must_revalidate_persists_across_put_and_update`,
+`must_revalidate_and_vary_star_never_serve_stale`,
+`cache_control_constraints_persisted_from_origin`. Daemon-lock flake
+investigation: 23 consecutive local runs (isolated ×15, full-lib ×8)
+passed; kernel flock arbitration verified sound (same-process second
+fd blocks); temp dirs uniquified (pid+counter+timestamp) against
+pid-reuse/leftover collisions. Totals now 71 unit + 26 integration.
+
 ## Before/after protocol (for future changes)
 
 1. Record `git rev`, build flags, machine, backend, date.

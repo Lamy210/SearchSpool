@@ -161,7 +161,14 @@ impl SearchBackend for OpenApiBackend {
                 let fetched = match self.fetcher.fetch_url(&url).await {
                     Ok(f) => f,
                     Err(e) => {
-                        last_err = Some(fetcher_error(e));
+                        let be = fetcher_error(e);
+                        // Politeness: a 429 means stop probing this origin
+                        // (one engine bucket token must not fan out to
+                        // five more fetches — review nit).
+                        if matches!(be, BackendError::RateLimited { .. }) {
+                            return Err(be);
+                        }
+                        last_err = Some(be);
                         continue;
                     }
                 };
@@ -181,19 +188,29 @@ impl SearchBackend for OpenApiBackend {
                             .filter(|t| hay.to_ascii_lowercase().contains(t.as_str()))
                             .count();
                         let snip: String = snippet.chars().take(300).collect();
+                        // Parsed join (not string concat): spec-controlled
+                        // paths are percent-encoded by the URL parser, so
+                        // a hostile path cannot inject newlines/structure
+                        // into rendered output (review nit).
+                        let url = origin.join(&path).map(|u| u.to_string());
                         (
                             score,
-                            SearchResult::new(
-                                format!("{origin_s}{path}"),
-                                format!("{method} {path}"),
-                                snip,
-                                "openapi",
-                            ),
+                            SearchResult {
+                                url: url.unwrap_or_default(),
+                                title: format!("{method} {path}"),
+                                snippet: snip,
+                                source: "openapi".to_string(),
+                                published: None,
+                            },
                         )
                     })
                     .collect();
                 hits.sort_by_key(|b| std::cmp::Reverse(b.0));
-                let mut out: Vec<SearchResult> = hits.into_iter().map(|(_, r)| r).collect();
+                let mut out: Vec<SearchResult> = hits
+                    .into_iter()
+                    .map(|(_, r)| r)
+                    .filter(|r| !r.url.is_empty())
+                    .collect();
                 out.truncate(count.max(1));
                 if out.is_empty() {
                     return Err(BackendError::Empty);

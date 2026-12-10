@@ -187,6 +187,10 @@ pub fn extract_origin_from_query(query: &str) -> Option<url::Url> {
         if let Ok(u) = url::Url::parse(tok) {
             if (u.scheme() == "http" || u.scheme() == "https") && u.host_str().is_some() {
                 let mut origin = u.clone();
+                // Origin only: no userinfo (credentials must never ride
+                // along as a fetch target), path, query or fragment.
+                let _ = origin.set_username("");
+                let _ = origin.set_password(None);
                 origin.set_path("");
                 origin.set_query(None);
                 origin.set_fragment(None);
@@ -226,7 +230,11 @@ pub fn extract_origin_from_query(query: &str) -> Option<url::Url> {
             && !hostonly.starts_with('.')
             && !hostonly.contains("..");
         if valid_host {
-            if let Ok(u) = url::Url::parse(&format!("https://{hostpath}")) {
+            // Origin = scheme://host[:port] only (hostpart carries the
+            // optional port); any path in the token is dropped so
+            // `/llms.txt` appends at the root, not after the path.
+            if let Ok(mut u) = url::Url::parse(&format!("https://{hostpart}")) {
+                u.set_path("");
                 return Some(u);
             }
         }

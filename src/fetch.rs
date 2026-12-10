@@ -138,6 +138,18 @@ fn is_blocked_v4(v4: std::net::Ipv4Addr) -> bool {
 /// supersedes our earlier Google-style 401/403-disallow choice;
 /// 5xx/network unreachable (2.3.1.4) -> complete disallow (5xx cached
 /// 300s, transport errors this-call only, uncached).
+/// Anchored prefixes of OUR OWN transient transport error producers in
+/// this module (never free substring matching: origin-controlled text
+/// such as a Content-Type header echoes into some messages and must not
+/// be able to forge eligibility — review H2).
+pub(crate) fn is_transport_fetch_error(e: &str) -> bool {
+    e.starts_with("upstream timeout")
+        || e.starts_with("upstream request failed")
+        || e.starts_with("upstream body read failed")
+        || e.starts_with("DNS lookup")
+        || e.starts_with("DNS returned")
+}
+
 fn robots_outcome(res: &Result<Fetched, String>) -> (RobotsRules, Option<u64>) {
     match res {
         Ok(f) if !f.not_modified => (parse_robots(&String::from_utf8_lossy(&f.body)), Some(3600)),
@@ -152,15 +164,27 @@ fn robots_outcome(res: &Result<Fetched, String>) -> (RobotsRules, Option<u64>) {
             },
             Some(300),
         ),
-        Err(_) => (
-            // Transport-level failure (connection refused, DNS, timeout):
-            // origin may simply be down. Flagged `unreachable` so callers
-            // can tell this from an explicit disallow (stale-if-error
-            // eligibility depends on the distinction — ADR-0014).
+        Err(e) if is_transport_fetch_error(e) => (
+            // Genuine transport failure (connection refused, DNS error,
+            // timeout): origin may simply be down. Flagged `unreachable`
+            // so callers can tell this from an explicit disallow
+            // (stale-if-error eligibility depends on it — ADR-0014).
             RobotsRules {
                 disallow: vec!["/".to_string()],
                 allow: vec![],
                 unreachable: true,
+            },
+            None,
+        ),
+        Err(_) => (
+            // Every other robots-fetch failure (oversize, unsupported
+            // content type, redirect/policy refusals incl. resolves-to-
+            // non-public): fail closed as a plain disallow, NEVER
+            // `unreachable` — these are not "origin down" (review H2).
+            RobotsRules {
+                disallow: vec!["/".to_string()],
+                allow: vec![],
+                unreachable: false,
             },
             None,
         ),
@@ -1016,6 +1040,29 @@ mod tests {
         // Explicit Disallow: rule is Disallowed, never Unreachable.
         let (rulesd, _) = robots_outcome(&ok("User-agent: *\nDisallow: /\n"));
         assert_eq!(decision_for(&rulesd, "/x"), RobotsDecision::Disallowed);
+        // Non-transport robots-fetch failures are Disallowed, never
+        // Unreachable (review H2): oversize, unsupported type, and
+        // DNS-rebinding refusals must not enable stale-if-error.
+        for e in [
+            "response too large (over cap)",
+            "unsupported content type: application/octet-stream",
+            "refused: example.com resolves to non-public address 127.0.0.1",
+            "too many redirects",
+            "refused https\u{2192}http downgrade redirect",
+        ] {
+            let (r, _) = robots_outcome(&Err(e.to_string()));
+            assert!(!r.unreachable, "must not be unreachable: {e}");
+            assert_eq!(decision_for(&r, "/x"), RobotsDecision::Disallowed);
+        }
+        // Genuine transport classes stay Unreachable.
+        for e in [
+            "DNS lookup failed for example.com: io error",
+            "upstream request failed",
+            "upstream body read failed",
+        ] {
+            let (r, _) = robots_outcome(&Err(e.to_string()));
+            assert!(r.unreachable, "must be unreachable: {e}");
+        }
     }
 
     #[test]

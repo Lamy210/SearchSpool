@@ -18,14 +18,22 @@ breathing room (our token buckets were fixed-rate).
   60s cap); half-open admits exactly one probe; success closes,
   failure reopens. Open-circuit calls fail fast with a typed
   `circuit_open` error (traced, generic message — no upstream detail).
-  Breaker state is in-process only and exported in metrics/health.
+  Breaker state is in-process only and exported in metrics/health
+  (kind-only names in the unauthenticated `/healthz` snapshot — full
+  backend names embed instance URLs and stay on the local stats surface).
   `BackendError::Empty` (backend responded with no hits, or correctly
   declined as not-applicable) is breaker-neutral and never trips it;
   as a half-open probe it closes the circuit (reachability proven).
+  An upstream 429 (`RateLimited` from the backend itself) DOES count
+  as a breaker failure (and halves the bucket); local gate/bucket
+  rate limiting does not. The half-open probe slot is RAII-guarded
+  and generation-checked: early returns or dropped futures release it,
+  a settled call's late drop cannot clear a newer probe.
 - **Adaptive rate limiting**: token buckets halve their refill rate on
   upstream 429 responses and recover +10% per 20 successes up to their
-  configured cap (floors: GitHub 2/min, crates 0.2/s, Hex 10/min,
-  default 1/s). No evasion: backoff is the compliance mechanism.
+  configured cap (floor = cap/10 per bucket: GitHub 1/min, crates
+  0.1/s, Hex 10/min, default 1/s). No evasion: backoff is the
+  compliance mechanism.
 - **Official-API priority fallback**: in fast mode, if every web
   backend fails or returns nothing, category official APIs are tried
   sequentially (GitHub for `github`; crates→npm→Hex→PyPI→OSV for
@@ -36,14 +44,21 @@ breathing room (our token buckets were fixed-rate).
     cache key (which includes policy fingerprint + provider
     fingerprint) is served, marked `[stale-if-error: cached Ns ago]`,
     within the token budget.
-  - Fetch: on transient upstream errors only (timeout/transport/5xx),
-    an expired copy stamped with the SAME policy fingerprint is served
-    and marked. 4xx, robots blocks, policy refusals and content errors
-    never serve stale. Live DNS/robots revalidation is intentionally
-    skipped on this path (the origin is unreachable — that is the
-    point); safety rests on fingerprint equality (same posture as at
-    fetch time, when full checks passed) + literal-URL validation of
-    the stored final URL.
+  - Fetch: on transient upstream errors only (timeout/transport/5xx/
+    robots-unreachable), an expired copy stamped with the SAME policy
+    fingerprint is served and marked, at most 7 days old. 4xx, explicit
+    robots blocks, policy refusals and content errors never serve
+    stale. Eligibility is anchored matching on our own producer
+    prefixes (never substrings — origin-echoed text cannot forge it),
+    and robots "unreachable" is restricted to genuine transport
+    classes. Live DNS/robots revalidation is intentionally skipped on
+    this path (the origin is unreachable — that is the point); safety
+    rests on fingerprint equality (same posture as at fetch time, when
+    full checks passed) + literal `validate_url` of the stored final
+    URL. By contrast a still-fresh (within-TTL) copy is NOT served
+    when revalidation cannot complete — fresh serving always requires
+    successful policy rechecks; only expired copies may degrade to
+    marked stale.
 - **Docs/papers routes**: llms.txt + OpenAPI-spec discovery backends
   (deep `docs` only, SSRF-guarded fetcher, URL/domain token required in
   query); arXiv + OpenAlex backends (deep `papers` only, keyless

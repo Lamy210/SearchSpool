@@ -52,7 +52,21 @@ async fn start_mock() -> MockServer {
                     .and_then(|l| l.split_whitespace().nth(1))
                     .unwrap_or("/")
                     .to_string();
-                let (status, ctype, body): (&str, &str, String) = if path.starts_with("/search") {
+                let (status, ctype, body): (&str, &str, String) = if path
+                    .starts_with("/search/repositories")
+                {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"items":[{"html_url":"https://github.com/tokio-rs/tokio","full_name":"tokio-rs/tokio","description":"A runtime for asynchronous Rust"}]}"#.to_string(),
+                    )
+                } else if path.starts_with("/emptysearch") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"results":[]}"#.to_string(),
+                    )
+                } else if path.starts_with("/search") {
                     hits.fetch_add(1, Ordering::SeqCst);
                     ("200 OK", "application/json", r#"{"results":[
                         {"url":"https://example.com/tokio","title":"Tokio runtime","content":"Tokio async runtime documentation and guides","publishedDate":"2026-01-15"},
@@ -887,7 +901,7 @@ async fn circuit_breaker_opens_after_consecutive_failures() {
         "breaker-open call should fail fast: {:?}",
         t0.elapsed()
     );
-    let snap = engine.breaker_snapshots();
+    let snap = engine.breaker_snapshots(false);
     assert!(snap.iter().any(|b| b.state == "open"), "{snap:?}");
 }
 
@@ -1008,4 +1022,44 @@ async fn explicit_robots_disallow_never_serves_stale() {
         .unwrap_err();
     assert!(err.contains("robots"), "{err}");
     assert!(!err.contains("BLOCKEDBODY"), "{err}");
+}
+
+#[tokio::test]
+async fn fast_github_falls_back_to_official_api_when_web_empty() {
+    // Review M3: fast-mode official-API priority fallback (ADR-0014).
+    // Web backend returns zero results; the GitHub official API backend
+    // (pointed at the mock via github_api_base) must carry the query.
+    let mock = start_mock().await;
+    let cfg = Config {
+        searxng_urls: vec![format!("{}/emptysearch", mock.base)],
+        github_api_base: Some(mock.base.clone()),
+        backend_timeout_fast_ms: 1000,
+        search_overall_fast_ms: 3000,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let out = engine
+        .web_search(
+            "tokio-rs tokio repository",
+            Some(5),
+            Category::Github,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.text.contains("github.com/tokio-rs/tokio"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.backend_trace
+            .iter()
+            .any(|t| t.starts_with("github-api:ok")),
+        "{:?}",
+        out.backend_trace
+    );
 }

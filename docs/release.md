@@ -2,7 +2,10 @@
 
 ## Cutting a release
 
-1. Bump `version` in `Cargo.toml` (and nothing else version-shaped).
+1. Bump `version` in `Cargo.toml` AND the hardcoded MCP server version
+   in `src/mcp.rs` (`tool_handler` version — the only other
+   version-shaped literal; `cargo metadata` check in the workflow
+   guards the Cargo side, keep both in sync by hand).
 2. Ensure CI is green on `main` (fmt/clippy/test/audit, MSRV 1.89,
    release builds for macOS ARM64 + Linux x86_64 with bench smoke).
 3. Tag and push:

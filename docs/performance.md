@@ -10,7 +10,7 @@ not passed.
 | Idle RSS | ≤ 80 MB | ~10 MB (`ps` on idle stdio server) | ✅ |
 | Working RSS | ≤ 256 MB | not soak-measured; structural caps: 2 MB/page decoded, L1 weighed ~64 MiB pages + ~16 MiB searches, L2 cap 256 MiB with oldest-first eviction, fetch sem 8 / search leaders 16 / per-backend gates 4 | 🟡 unverified |
 | Binary size | (lightweight) | 11 MB default features (stdio); `--features http` larger (axum/hyper stack) | ✅ info |
-| Cache-hit search P95 | ≤ 20 ms | L1: p95 0.004 ms (n=200, 3 runs). Cold L2 (L1 invalidated per read): p50 0.009 ms, p95 0.012–0.038 ms (n=50 ×3); at 100 MB live DB L1-cold get p95 0.051 ms (`bench --bigdb 100`; SQLite/OS caches warm — disk-cold unmeasured) | ✅ (local paths) |
+| Cache-hit search P95 | ≤ 20 ms | L1: p95 0.004 ms (n=200, 3 runs). Cold L2 (L1 invalidated per read): p50 0.009 ms, p95 0.012–0.038 ms (n=50 ×3); at 100 MB live DB L1-cold get p95 0.252 ms (2026-12-10 rerun, `bench --bigdb 100`, 794 pages / 105 MB live; SQLite/OS caches warm — disk-cold unmeasured; earlier 0.051 ms superseded) | ✅ (local paths) |
 | Fast search P95 | ≤ 2 s | Live local SearXNG (Docker, same machine): cold 235–291 ms (3 runs, EN queries), deep bench 328 ms; ja query 720 ms. WAN/Brave/Tavily latency still unverified | 🟡 verified-local only |
 | Default search output | ≤ 1,500 tokens | enforced structurally (estimator conservative: CJK 1 tok/char) | ✅ by construction + tests |
 | Token reduction vs raw HTML | ≥ 50% | bench fixture: extracted 96.6% fewer tokens than raw HTML; highlights same (already under budget) | ✅ fixture-specific |

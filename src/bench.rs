@@ -538,8 +538,10 @@ pub async fn run_bench(
             hits: u64,
             ver_total: u64,
             ver_hit: u64,
+            stale: u64,
         }
         let mut by_cat: HashMap<String, CatAgg> = HashMap::new();
+        let mut stale_total = 0u64;
         let mut ver_total_all = 0u64;
         let mut backend_ok: HashMap<String, u64> = HashMap::new();
         let mut ver_hit = 0u64;
@@ -583,6 +585,13 @@ pub async fn run_bench(
                 Ok(out) => {
                     ok += 1;
                     by_cat.entry(cat.as_str().to_string()).or_default().ok += 1;
+                    // Stale-if-error serves are degraded successes, not
+                    // live results: count them separately so a warm-cache
+                    // rerun cannot masquerade as live quality (review M4).
+                    if out.backend_trace.iter().any(|t| t == "stale-if-error") {
+                        stale_total += 1;
+                        by_cat.entry(cat.as_str().to_string()).or_default().stale += 1;
+                    }
                     for tr in &out.backend_trace {
                         if let Some(name) = tr.split(':').next() {
                             if tr.contains(":ok(") {
@@ -637,10 +646,11 @@ pub async fn run_bench(
         };
         let hit_all_str = format!("{:.3}", hits as f64 / queries.len().max(1) as f64);
         println!(
-            "golden: queries={} ok={} errors={} hit_at10_ok={} hit_at10_all={} version_match={}/{} latency_ms p50={:.0} p95={:.0} backends_ok=[{}] (latency includes redirect resolution; failures counted in latency)",
+            "golden: queries={} ok={} errors={} stale_served={} hit_at10_ok={} hit_at10_all={} version_match={}/{} latency_ms p50={:.0} p95={:.0} backends_ok=[{}] (latency includes redirect resolution; failures counted in latency; stale-if-error serves counted separately, still in ok denominators)",
             queries.len(),
             ok,
             errors,
+            stale_total,
             hit_ok_str,
             hit_all_str,
             ver_hit,
@@ -656,10 +666,11 @@ pub async fn run_bench(
         cats.sort_by(|a, b| a.0.cmp(&b.0));
         for (name, a) in &cats {
             println!(
-                "golden_by_category {}: total={} ok={} ok_rate={} hit_at10_ok={} hit_at10_all={} version_match={}/{}",
+                "golden_by_category {}: total={} ok={} stale={} ok_rate={} hit_at10_ok={} hit_at10_all={} version_match={}/{}",
                 name,
                 a.total,
                 a.ok,
+                a.stale,
                 rate_str(a.ok, a.total),
                 rate_str(a.hits, a.ok),
                 rate_str(a.hits, a.total),

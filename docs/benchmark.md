@@ -37,7 +37,7 @@ synthetic_ndcg@10: single_backend=0.436 rrf_fused=0.887 ratio=2.032 (4 synthetic
 fts_search_ms=0.17-0.24 hits=1
 cache_stats: pages=1 searches=31 db_bytes=49152
 binary: 11 MB · idle RSS ~10 MB (ps, stdio, no backends) · --version 0.011 s
-tests: 56 unit + 19 integration (mock SearXNG/HTTP server) — all pass
+tests: 56 unit + 19 integration (mock SearXNG/HTTP server) — all pass (superseded 2026-12-10: now 69 unit + 24 integration, both feature sets; see change-005 section)
        cargo audit: clean (313+ deps scanned, 2026-12-10)
        clippy -D warnings clean (both feature sets); cargo fmt clean
 tools/list total definitions: 2,866 chars (measured via tools/list)

@@ -17,23 +17,32 @@ impl LlmsTxtBackend {
     }
 }
 
-/// Map a Fetcher error string to a typed backend error (closed kinds only;
-/// fetcher messages never contain credentials).
+/// Map a Fetcher error string to a typed backend error (closed kinds
+/// only; fetcher messages never contain credentials).
+///
+/// Discovery semantics (review H3): most origins simply have no
+/// llms.txt/OpenAPI doc (404), disallow it in robots, serve it with an
+/// odd content type, or sit on a private address — those are
+/// ORIGIN-SCOPED "not applicable" outcomes. They map to
+/// `BackendError::Empty` (breaker-neutral), never to breaker failures:
+/// three ordinary sites must not trip the global discovery breaker.
+/// Only genuinely transient/server classes (timeout, 429, 5xx,
+/// transport/DNS) stay failures.
 pub(crate) fn fetcher_error(e: String) -> BackendError {
-    if e.contains("upstream timeout") || e.contains("timed out") {
-        BackendError::Timeout
-    } else if e.contains("upstream HTTP 429") {
+    if crate::fetch::is_transport_fetch_error(&e) {
+        if e.starts_with("upstream timeout") {
+            BackendError::Timeout
+        } else {
+            BackendError::Transport("connection failed".into())
+        }
+    } else if e == "upstream HTTP 429" {
         BackendError::RateLimited {
             retry_after_secs: None,
         }
-    } else if e.contains("robots") {
-        BackendError::Blocked
-    } else if e.starts_with("upstream HTTP") {
+    } else if e.starts_with("upstream HTTP 5") {
         BackendError::Transport(e.chars().take(40).collect())
-    } else if e.contains("DNS") || e.contains("upstream request failed") {
-        BackendError::Transport("connection failed".into())
     } else {
-        BackendError::Transport("fetch failed".into())
+        BackendError::Empty
     }
 }
 
@@ -134,6 +143,40 @@ impl SearchBackend for LlmsTxtBackend {
 mod tests {
     use super::*;
     #[test]
+    fn fetcher_error_maps_origin_scoped_outcomes_to_empty() {
+        // Origin-scoped "not applicable" (review H3): breaker-neutral.
+        for e in [
+            "upstream HTTP 404",
+            "blocked by site robots.txt (set SEARCHSPOOL_RESPECT_ROBOTS=0 to override)",
+            "robots.txt unreachable (origin may be down)",
+            "unsupported content type: application/octet-stream",
+            "refused: example.com resolves to non-public address 127.0.0.1",
+            "response too large (over cap)",
+        ] {
+            assert!(
+                matches!(fetcher_error(e.to_string()), BackendError::Empty),
+                "must be Empty: {e}"
+            );
+        }
+        // Genuine transient/server classes stay failures.
+        assert!(matches!(
+            fetcher_error("upstream timeout (overall fetch deadline)".into()),
+            BackendError::Timeout
+        ));
+        assert!(matches!(
+            fetcher_error("upstream HTTP 429".into()),
+            BackendError::RateLimited { .. }
+        ));
+        assert!(matches!(
+            fetcher_error("upstream HTTP 503".into()),
+            BackendError::Transport(_)
+        ));
+        assert!(matches!(
+            fetcher_error("DNS lookup failed for x: io".into()),
+            BackendError::Transport(_)
+        ));
+    }
+    #[test]
     fn parses_llms_links_and_resolves_relative() {
         let base = url::Url::parse("https://docs.example.com/llms.txt").unwrap();
         let txt = "# Example Docs\n\n- [Tokio runtime](https://tokio.rs/docs)\n- [Guide](/guide/start): Start here\n- not a link\n- [Empty]()\n";
@@ -153,5 +196,14 @@ mod tests {
         assert!(super::super::extract_origin_from_query("openapi.json spec").is_none());
         let o = super::super::extract_origin_from_query("docs.example.com:8080 guide").unwrap();
         assert_eq!(o.as_str(), "https://docs.example.com:8080/");
+        // Bare host with a path: origin is the root (path dropped).
+        let o = super::super::extract_origin_from_query("see docs.example.com/guide/start now")
+            .unwrap();
+        assert_eq!(o.as_str(), "https://docs.example.com/");
+        // URL token userinfo is stripped.
+        let o = super::super::extract_origin_from_query("https://user:pass@docs.example.com/x")
+            .unwrap();
+        assert_eq!(o.as_str(), "https://docs.example.com/");
+        assert!(o.username().is_empty() && o.password().is_none());
     }
 }

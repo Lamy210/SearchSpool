@@ -18,14 +18,23 @@ struct GithubRepo {
 
 /// GitHub repository search via the official REST API (unauthenticated
 /// search rate limits apply; the engine token bucket spaces calls).
-/// Used only for `github` category deep searches — never in the fast chain.
+/// Used for `github` category deep searches and as the fast-mode
+/// priority fallback when web backends fail (ADR-0014).
 pub struct GithubBackend {
     client: reqwest::Client,
+    base_url: String,
 }
 
 impl GithubBackend {
     pub fn new(client: reqwest::Client) -> Self {
-        Self { client }
+        Self::new_with_base(client, "https://api.github.com".to_string())
+    }
+    /// Base override for GHES mirrors/tests (config `github_api_base`).
+    pub fn new_with_base(client: reqwest::Client, base_url: String) -> Self {
+        Self {
+            client,
+            base_url: base_url.trim_end_matches('/').to_string(),
+        }
     }
 }
 
@@ -50,7 +59,7 @@ impl SearchBackend for GithubBackend {
         Box::pin(async move {
             let resp = self
                 .client
-                .get("https://api.github.com/search/repositories")
+                .get(format!("{}/search/repositories", self.base_url))
                 .query(&[("q", query), ("per_page", &count.to_string())])
                 .header(reqwest::header::USER_AGENT, ua())
                 .header(reqwest::header::ACCEPT, "application/vnd.github+json")

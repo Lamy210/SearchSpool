@@ -32,6 +32,22 @@ impl Default for BackendStat {
     }
 }
 
+/// Maximum age of a stale-if-error copy (search and fetch), in seconds:
+/// availability must not resurrect arbitrarily old content (review L2).
+const MAX_STALE_SECS: i64 = 7 * 24 * 3600;
+
+/// Whether a `web_fetch` failure is a transient upstream error eligible
+/// for stale-if-error serving (ADR-0014). ANCHORED matching on our own
+/// producer prefixes only — never free substrings, because origin-
+/// controlled text (e.g. an echoed Content-Type) must not be able to
+/// forge eligibility (review H2). Policy refusals, 4xx, robots blocks,
+/// oversize and content errors are NOT eligible.
+fn fetch_stale_eligible(e: &str) -> bool {
+    crate::fetch::is_transport_fetch_error(e)
+        || e.starts_with("upstream HTTP 5")
+        || e.starts_with("robots.txt unreachable")
+}
+
 #[derive(Debug, Clone)]
 pub struct FetchedData {
     pub title: String,
@@ -69,11 +85,17 @@ impl TokenBucket {
         f64::from_bits(self.rate_bits.load(std::sync::atomic::Ordering::Relaxed))
     }
     /// Halve the refill rate on an upstream 429 (adaptive backoff).
+    /// `fetch_update` makes the halving atomic under concurrency.
     pub fn on_rate_limited(&self) {
-        let cur = self.rate_per_sec();
-        let next = (cur / 2.0).max(self.min_rate).min(self.cap_rate);
-        self.rate_bits
-            .store(next.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let (lo, hi) = (self.min_rate, self.cap_rate);
+        let _ = self.rate_bits.fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |cur| {
+                let next = (f64::from_bits(cur) / 2.0).clamp(lo, hi);
+                Some(next.to_bits())
+            },
+        );
         self.success_streak
             .store(0, std::sync::atomic::Ordering::Relaxed);
     }
@@ -86,9 +108,12 @@ impl TokenBucket {
         if streak >= 20 {
             self.success_streak
                 .store(0, std::sync::atomic::Ordering::Relaxed);
-            let next = (self.rate_per_sec() * 1.1).min(self.cap_rate);
-            self.rate_bits
-                .store(next.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            let hi = self.cap_rate;
+            let _ = self.rate_bits.fetch_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |cur| Some((f64::from_bits(cur) * 1.1).min(hi).to_bits()),
+            );
         }
     }
     async fn acquire(&self, deadline: Instant) -> bool {
@@ -123,6 +148,10 @@ pub struct BreakerState {
     open_until: Option<Instant>,
     cooldown_ms: u64,
     probe_inflight: bool,
+    /// Generation of the current half-open probe slot. A stale guard
+    /// (from a settled or cancelled call) must never clear a newer
+    /// call's probe — aborts are generation-checked (review C1).
+    probe_gen: u64,
 }
 
 impl Default for BreakerState {
@@ -132,6 +161,7 @@ impl Default for BreakerState {
             open_until: None,
             cooldown_ms: 5_000,
             probe_inflight: false,
+            probe_gen: 0,
         }
     }
 }
@@ -139,8 +169,34 @@ impl Default for BreakerState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BreakerDecision {
     Allow,
-    Probe,
+    Probe { gen: u64 },
     Deny { retry_after_secs: u64 },
+}
+
+/// RAII half-open probe slot: if the owning call returns early or its
+/// future is dropped mid-await (deep early-exit, overall timeout), the
+/// slot is released generation-checked so the backend can never wedge
+/// in `circuit_open` until restart (review C1). Settled calls (outcome
+/// already recorded via `breaker_on_*`) disarm the guard.
+struct ProbeGuard<'a> {
+    engine: &'a Engine,
+    name: String,
+    gen: u64,
+    settled: bool,
+}
+
+impl ProbeGuard<'_> {
+    fn settle(&mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for ProbeGuard<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.engine.breaker_abort_probe_gen(&self.name, self.gen);
+        }
+    }
 }
 
 pub struct Engine {
@@ -253,7 +309,12 @@ impl Engine {
             )));
         }
         let github_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
-            crate::backend::github::GithubBackend::new(client.clone()),
+            crate::backend::github::GithubBackend::new_with_base(
+                client.clone(),
+                cfg.github_api_base
+                    .clone()
+                    .unwrap_or_else(|| "https://api.github.com".to_string()),
+            ),
         ));
         let crates_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
             crate::backend::crates::CratesBackend::new(client.clone()),
@@ -304,6 +365,7 @@ impl Engine {
                 &cfg.search_overall_fast_ms.to_string(),
                 &cfg.search_overall_deep_ms.to_string(),
                 &cfg.disable_category_backends.to_string(),
+                cfg.github_api_base.as_deref().unwrap_or("api.github.com"),
             ])
         };
         let backend_gates: std::collections::HashMap<String, Arc<tokio::sync::Semaphore>> =
@@ -558,7 +620,8 @@ impl Engine {
                     }
                 } else {
                     s.probe_inflight = true;
-                    BreakerDecision::Probe
+                    s.probe_gen += 1;
+                    BreakerDecision::Probe { gen: s.probe_gen }
                 }
             }
         }
@@ -595,19 +658,33 @@ impl Engine {
         }
     }
 
-    fn breaker_abort_probe(&self, name: &str) {
+    /// Release the half-open probe slot ONLY if `gen` is still the
+    /// current generation (a late drop of a settled call must not
+    /// clear a newer probe).
+    fn breaker_abort_probe_gen(&self, name: &str, gen: u64) {
         let mut map = self.breakers.lock().unwrap();
         if let Some(s) = map.get_mut(name) {
-            s.probe_inflight = false;
+            if s.probe_gen == gen {
+                s.probe_inflight = false;
+            }
         }
     }
 
-    pub fn breaker_snapshots(&self) -> Vec<crate::metrics::BreakerSnapshot> {
+    /// Breaker snapshots. `kind_only` reduces names to the backend kind
+    /// (text before `:`) — REQUIRED for unauthenticated surfaces like
+    /// `/healthz`, whose contract is "no backend URLs" (SearXNG names
+    /// embed the instance URL). Full names are for local stats only.
+    pub fn breaker_snapshots(&self, kind_only: bool) -> Vec<crate::metrics::BreakerSnapshot> {
         let now = Instant::now();
         let map = self.breakers.lock().unwrap();
         let mut out: Vec<crate::metrics::BreakerSnapshot> = map
             .iter()
             .map(|(name, s)| {
+                let display = if kind_only {
+                    name.split(':').next().unwrap_or(name).to_string()
+                } else {
+                    name.clone()
+                };
                 let (state, remain) = match s.open_until {
                     None => ("closed", 0u64),
                     Some(until) if now < until => {
@@ -616,7 +693,7 @@ impl Engine {
                     Some(_) => ("half_open", 0u64),
                 };
                 crate::metrics::BreakerSnapshot {
-                    name: name.clone(),
+                    name: display,
                     state: state.to_string(),
                     consecutive_failures: s.consecutive_failures,
                     cooldown_remaining_secs: remain,
@@ -680,9 +757,20 @@ impl Engine {
             return (name, Err(BackendError::Timeout), false);
         }
         // Circuit breaker: fail fast while open (single half-open probe).
-        let was_probe = match self.breaker_allow(&name, Instant::now()) {
-            BreakerDecision::Allow => false,
-            BreakerDecision::Probe => true,
+        // The RAII guard releases the probe slot on ANY exit path
+        // (early return or dropped future) unless the outcome below
+        // settles it — a leaked slot would brick the backend (review C1).
+        let (was_probe, mut probe_guard) = match self.breaker_allow(&name, Instant::now()) {
+            BreakerDecision::Allow => (false, None),
+            BreakerDecision::Probe { gen } => (
+                true,
+                Some(ProbeGuard {
+                    engine: self,
+                    name: name.clone(),
+                    gen,
+                    settled: false,
+                }),
+            ),
             BreakerDecision::Deny { .. } => {
                 return (name, Err(BackendError::CircuitOpen), false);
             }
@@ -691,9 +779,7 @@ impl Engine {
         {
             let bucket = self.bucket_for(&name, b.serialized());
             if !bucket.acquire(call_deadline).await {
-                if was_probe {
-                    self.breaker_abort_probe(&name);
-                }
+                // Probe slot released by ProbeGuard drop on return.
                 self.metrics
                     .rate_limited
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -721,9 +807,7 @@ impl Engine {
                 match tokio::time::timeout(remaining, gate.acquire_owned()).await {
                     Ok(Ok(p)) => Some(p),
                     _ => {
-                        if was_probe {
-                            self.breaker_abort_probe(&name);
-                        }
+                        // Probe slot released by ProbeGuard drop on return.
                         // Record the actual wait (congestion signal), not 0ms.
                         let waited = gate_started.elapsed().as_secs_f64() * 1000.0;
                         self.metrics
@@ -745,9 +829,7 @@ impl Engine {
         let started = Instant::now();
         let search_budget = call_deadline.saturating_duration_since(Instant::now());
         if search_budget.is_zero() {
-            if was_probe {
-                self.breaker_abort_probe(&name);
-            }
+            // Probe slot released by ProbeGuard drop on return.
             // Record total wait (incl. gate) — started.elapsed() alone would
             // be ~0 and poison the EWMA toward "fast" (review LOW).
             self.record_stat(&name, false, gate_started.elapsed().as_secs_f64() * 1000.0);
@@ -780,6 +862,11 @@ impl Engine {
                 (Err(BackendError::Timeout), false)
             }
         };
+        // Outcome recorded (breaker_on_* already cleared the slot):
+        // disarm the guard so its drop cannot clear a newer probe.
+        if let Some(g) = &mut probe_guard {
+            g.settle();
+        }
         drop(permit);
         (name, out, is_gate)
     }
@@ -1158,7 +1245,10 @@ impl Engine {
                 // Stale-if-error (search): an expired entry under the SAME
                 // key (policy + provider fingerprints included) may be
                 // served, explicitly marked, within budget.
-                if let Some((stale, created_at)) = self.cache.get_search_any(&key) {
+                let stale_entry = self.cache.get_search_any(&key).filter(|(_, created_at)| {
+                    crate::cache::now_secs() - created_at <= MAX_STALE_SECS
+                });
+                if let Some((stale, created_at)) = stale_entry {
                     let results: Vec<SearchResult> = stale.iter().take(count).cloned().collect();
                     let age = (crate::cache::now_secs() - created_at).max(0);
                     let text0 = format_results(&results, budget.saturating_sub(16));
@@ -1451,13 +1541,21 @@ impl Engine {
                             // (mismatches were evicted before the flight), so
                             // posture is unchanged; live DNS/robots rechecks
                             // are skipped by design (origin unreachable).
-                            let stale_eligible = e.contains("upstream timeout")
-                                || e.contains("timed out")
-                                || e.contains("upstream request failed")
-                                || e.contains("upstream body read failed")
-                                || e.contains("upstream HTTP 5")
-                                || e.contains("DNS")
-                                || e.contains("robots.txt unreachable");
+                            let stale_eligible = fetch_stale_eligible(&e)
+                                && leader_page.as_ref().is_some_and(|pg| {
+                                    // Bounded staleness (review L2): never
+                                    // serve arbitrarily old copies.
+                                    crate::cache::now_secs() - pg.fetched_at
+                                        <= MAX_STALE_SECS
+                                        // Literal policy validation of the
+                                        // stored final URL (no DNS — the
+                                        // origin is unreachable by premise;
+                                        // scheme/credentials/literal-IP
+                                        // rules still apply, review M2).
+                                        && url::Url::parse(&pg.url)
+                                            .map(|u| fetcher.validate_url(&u).is_ok())
+                                            .unwrap_or(false)
+                                });
                             if stale_eligible {
                                 if let Some(page) = &leader_page {
                                     return Ok(FetchedData {
@@ -1725,7 +1823,8 @@ impl Engine {
             fetches: self.metrics.fetches.load(Relaxed),
             fetch_cache_hits: self.metrics.fetch_cache_hits.load(Relaxed),
             rate_limited: self.metrics.rate_limited.load(Relaxed),
-            breakers: self.breaker_snapshots(),
+            // Kind-only names: /healthz must never leak backend URLs.
+            breakers: self.breaker_snapshots(true),
         }
     }
 
@@ -1740,7 +1839,8 @@ impl Engine {
             rss_bytes: crate::metrics::current_rss_bytes(),
             policy_namespace: self.policy_fp.chars().take(8).collect(),
             backend_fingerprint_short: self.backend_fingerprint.chars().take(8).collect(),
-            breakers: self.breaker_snapshots(),
+            // Local stats surface: full backend names are fine here.
+            breakers: self.breaker_snapshots(false),
         }
     }
 
@@ -1936,7 +2036,10 @@ mod tests {
         }
         // Half-open after cooldown: exactly one probe.
         let t1 = t0 + Duration::from_secs(6);
-        assert_eq!(engine.breaker_allow(name, t1), BreakerDecision::Probe);
+        assert!(matches!(
+            engine.breaker_allow(name, t1),
+            BreakerDecision::Probe { .. }
+        ));
         assert!(matches!(
             engine.breaker_allow(name, t1),
             BreakerDecision::Deny { .. }
@@ -1951,7 +2054,10 @@ mod tests {
         }
         // Probe success closes.
         let t2 = t1 + Duration::from_secs(11);
-        assert_eq!(engine.breaker_allow(name, t2), BreakerDecision::Probe);
+        assert!(matches!(
+            engine.breaker_allow(name, t2),
+            BreakerDecision::Probe { .. }
+        ));
         engine.breaker_on_success(name);
         assert_eq!(engine.breaker_allow(name, t2), BreakerDecision::Allow);
         // Probe that returns Empty (reachable, no hits) also closes.
@@ -1959,11 +2065,93 @@ mod tests {
             engine.breaker_on_failure(name, t2, false);
         }
         let t3 = t2 + Duration::from_secs(6);
-        assert_eq!(engine.breaker_allow(name, t3), BreakerDecision::Probe);
+        assert!(matches!(
+            engine.breaker_allow(name, t3),
+            BreakerDecision::Probe { .. }
+        ));
         engine.breaker_on_empty(name, true);
         assert_eq!(engine.breaker_allow(name, t3), BreakerDecision::Allow);
-        let snap = engine.breaker_snapshots();
+        let snap = engine.breaker_snapshots(false);
         assert_eq!(snap[0].state, "closed");
+    }
+
+    #[test]
+    fn breaker_probe_abort_is_generation_checked() {
+        // Review C1 regression: a settled/cancelled call's abort must not
+        // clear a NEWER probe (would admit parallel probes); the owning
+        // generation's abort must release the slot (no permanent wedge).
+        let engine = Engine::build_in_memory(Config::default()).unwrap();
+        let name = "searxng:http://x.invalid";
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            engine.breaker_on_failure(name, t0, false);
+        }
+        let t1 = t0 + Duration::from_secs(6);
+        let gen1 = match engine.breaker_allow(name, t1) {
+            BreakerDecision::Probe { gen } => gen,
+            other => panic!("expected Probe, got {other:?}"),
+        };
+        // Wrong generation: slot stays taken.
+        engine.breaker_abort_probe_gen(name, gen1 + 999);
+        assert!(matches!(
+            engine.breaker_allow(name, t1),
+            BreakerDecision::Deny { .. }
+        ));
+        // Owning generation: slot released, next probe granted anew.
+        engine.breaker_abort_probe_gen(name, gen1);
+        match engine.breaker_allow(name, t1) {
+            BreakerDecision::Probe { gen } => assert_ne!(gen, gen1),
+            other => panic!("expected Probe after abort, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fetch_stale_eligibility_is_anchored_and_transient_only() {
+        // Eligible: our own transient producer messages.
+        for e in [
+            "upstream timeout (overall fetch deadline)",
+            "upstream timeout",
+            "upstream request failed",
+            "upstream body read failed",
+            "upstream HTTP 503",
+            "DNS lookup failed for example.com: io error",
+            "DNS lookup timed out for example.com",
+            "DNS returned no addresses for example.com",
+            "robots.txt unreachable (origin may be down)",
+        ] {
+            assert!(fetch_stale_eligible(e), "must be eligible: {e}");
+        }
+        // Never eligible: policy/content errors, and origin-controlled
+        // text forging a transient marker via an echoed header (H2).
+        for e in [
+            "blocked by site robots.txt (set SEARCHSPOOL_RESPECT_ROBOTS=0 to override)",
+            "upstream HTTP 404",
+            "upstream HTTP 429",
+            "response too large (over cap)",
+            "unsupported content type: DNS",
+            "unsupported content type: text/plain; upstream HTTP 503",
+            "unsupported content type: application/timed out",
+            "refused: example.com resolves to non-public address 127.0.0.1",
+            "refused scheme 'file' (only http/https allowed)",
+            "fetch queue full (backpressure): retry shortly",
+            "too many redirects",
+        ] {
+            assert!(!fetch_stale_eligible(e), "must NOT be eligible: {e}");
+        }
+    }
+
+    #[test]
+    fn breaker_health_snapshot_redacts_backend_urls() {
+        // Review H1: unauthenticated /healthz must never leak the
+        // SearXNG instance URL embedded in the backend name; the local
+        // metrics surface keeps full names.
+        let engine = Engine::build_in_memory(Config::default()).unwrap();
+        let name = "searxng:http://127.0.0.1:8888";
+        engine.breaker_on_failure(name, Instant::now(), false);
+        let health = engine.health_snapshot();
+        assert_eq!(health.breakers[0].name, "searxng");
+        let metrics = engine.metrics_snapshot();
+        assert_eq!(metrics.breakers[0].name, name);
     }
 
     #[test]

@@ -16,6 +16,14 @@ pub struct Config {
     pub mojeek_api_key: Option<String>,
     /// Marginalia API key (env only; operator's own key, off unless set).
     pub marginalia_api_key: Option<String>,
+    /// Tor SOCKS5H proxy URL (opt-in, default off). Only
+    /// `socks5h://127.0.0.1:<port>` (loopback IP literal) is accepted —
+    /// `socks5://` would resolve DNS locally and leak. When set, all
+    /// SSRF-guarded fetcher fetches (web_fetch, robots, docs discovery)
+    /// go through the external tor daemon and fail closed (never
+    /// direct). Search-backend API calls are NOT routed through Tor.
+    /// See ADR-0015.
+    pub tor_socks5h: Option<String>,
     /// Unofficial DuckDuckGo HTML scraping. Off by default: ToS-grey and
     /// frequently blocked (202/403/CAPTCHA). Serialized when enabled.
     pub allow_unofficial_scrape: bool,
@@ -64,6 +72,7 @@ impl Default for Config {
             github_api_base: None,
             brave_api_key: None,
             enable_mwmbl: false,
+            tor_socks5h: None,
             mwmbl_api_key: None,
             mojeek_api_key: None,
             marginalia_api_key: None,
@@ -157,6 +166,10 @@ impl std::fmt::Debug for Config {
                 &self.marginalia_api_key.as_ref().map(|_| "<redacted>"),
             )
             .field("enable_mwmbl", &self.enable_mwmbl)
+            .field(
+                "tor_socks5h",
+                &self.tor_socks5h.as_ref().map(|_| "<configured>"),
+            )
             .field("allow_unofficial_scrape", &self.allow_unofficial_scrape)
             .field("cache_dir", &self.cache_dir)
             .field("search_ttl_secs", &self.search_ttl_secs)
@@ -212,6 +225,9 @@ impl Config {
             .ok()
             .filter(|s| !s.trim().is_empty());
         c.marginalia_api_key = std::env::var("SEARCHSPOOL_MARGINALIA_API_KEY")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        c.tor_socks5h = std::env::var("SEARCHSPOOL_TOR_SOCKS5H")
             .ok()
             .filter(|s| !s.trim().is_empty());
         c.tavily_api_key = std::env::var("SEARCHSPOOL_TAVILY_API_KEY")

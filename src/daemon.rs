@@ -646,6 +646,22 @@ pub fn doctor_checks(cfg: &Config) -> Vec<DoctorCheck> {
     if cfg.enable_mwmbl && cfg.mwmbl_api_key.is_none() {
         any_backend = true;
     }
+    // Tor transport (ADR-0015): validity only (no probe — the external
+    // daemon is operator-managed; fetch-time failure is fail-closed).
+    match &cfg.tor_socks5h {
+        None => out.push(mk("tor", "pass", "disabled (default)".into())),
+        Some(a) if crate::fetch::tor_proxy_valid(a) => out.push(mk(
+            "tor",
+            "pass",
+            "configured (socks5h loopback; external tor daemon required)".into(),
+        )),
+        Some(_) => out.push(mk(
+            "tor",
+            "fail",
+            "invalid SEARCHSPOOL_TOR_SOCKS5H (need socks5h://127.0.0.1:<port>); fetches will fail closed"
+                .into(),
+        )),
+    }
     if cfg.allow_unofficial_scrape {
         any_backend = true;
         out.push(mk(

@@ -168,6 +168,9 @@ pub fn policy_fingerprint(cfg: &crate::config::Config) -> String {
     hash_key(&[
         &cfg.allow_private_addrs.to_string(),
         &cfg.respect_robots.to_string(),
+        // Tor mode is a different trust/egress posture: pages fetched
+        // via Tor must never serve on the clearnet path and vice versa.
+        cfg.tor_socks5h.as_deref().unwrap_or(""),
         "policy-v1",
     ])
 }
@@ -949,6 +952,17 @@ mod tests {
             crate::urlutil::canonicalize(title_url),
             "title match must outrank body match: {hits:?}"
         );
+    }
+    #[test]
+    fn policy_fingerprint_separates_tor_mode() {
+        // ADR-0015: Tor-fetched content must never serve on the
+        // clearnet path (and vice versa) — fingerprint must differ.
+        let plain = crate::config::Config::default();
+        let tor = crate::config::Config {
+            tor_socks5h: Some("socks5h://127.0.0.1:9050".into()),
+            ..Default::default()
+        };
+        assert_ne!(policy_fingerprint(&plain), policy_fingerprint(&tor));
     }
     #[test]
     fn must_revalidate_persists_across_put_and_update() {

@@ -112,6 +112,20 @@ official search API and is intentionally not scraped.)
 With no backend configured, tools return a clear setup error instead of
 silent empty results.
 
+**Tor (opt-in, off by default).** If you run a local tor daemon, fetches
+can go through it (fail-closed, segregated cache — ADR-0015):
+
+```sh
+SEARCHSPOOL_TOR_SOCKS5H=socks5h://127.0.0.1:9050
+```
+
+Only `socks5h://` loopback addresses are accepted (`socks5://` would leak
+DNS locally and is refused). When unset, behaviour is unchanged. Scope: Tor governs fetcher fetches (web_fetch, robots, docs
+discovery); search-backend API calls stay direct. Onion
+access is user-initiated `web_fetch` of specific URLs; there is no
+automated onion crawling/search backend (onion search services'
+terms prohibit scraping without permission).
+
 Optional worker settings: `SEARCHSPOOL_CACHE_DIR`, `SEARCHSPOOL_SEARCH_TTL_SECS`
 (default 3600), `SEARCHSPOOL_PAGE_TTL_SECS` (default 7 days),
 `SEARCHSPOOL_RESPECT_ROBOTS=0` (disable robots.txt policy),
@@ -217,7 +231,7 @@ random delimiter. Details and honest residual risks: `docs/security.md`,
 
 ## Status
 
-Pre-1.0 (v0.1.0-alpha.1 prep). 122 automated tests pass; offline bench and MCP
+Pre-1.0 (v0.1.0-alpha.1 prep). 128 automated tests pass; offline bench and MCP
 stdio/HTTP smoke tests measured (see `docs/benchmark.md`). Not yet measured:
 live fast-search P95 against a real SearXNG instance, 24 h soak, golden-set
 web nDCG (roadmap P1).

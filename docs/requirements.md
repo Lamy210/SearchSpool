@@ -96,6 +96,15 @@ Unverified items are never reported as passed.
 | Marginalia backend (own-key only) | 🟡 parse-verified | `src/backend/marginalia.rs`, env key; shared `public` key never shipped (CC-BY-NC-SA on free-key data) | unit parse | ⚠ no key in dev env |
 | Brave cache-ToS caveat | ⚠ documented | transient-only storage vs persistent cache — operator responsibility | — | research.md note |
 
+## Tor Transport (change 010, 2026-12-10)
+
+| Task | Status | Implementation | Acceptance tests | Measurement |
+|---|---|---|---|---|
+| Opt-in SOCKS5H fetcher, fail-closed | ✅ fail-closed paths | `src/fetch.rs` TorState + tor_client (Proxy::all, no resolve/pin, no local DNS incl. fresh-cache revalidation); `SEARCHSPOOL_TOR_SOCKS5H` strict loopback validation | unit: `tor_proxy_validation_rules`; integration: `tor_mode_fails_closed_never_direct`, `tor_invalid_config_refuses_all_fetches`, `tor_fresh_cache_serves_without_local_dns`, `tor_mode_refuses_literal_private` | fail-closed mock-verified; successful SOCKS traversal ⚠ untested (no tor daemon in dev env) |
+| Cache segregation | ✅ | tor setting in policy fingerprint (cache.rs) | unit: `policy_fingerprint_separates_tor_mode` + existing policy-reopen integration | — |
+| Doctor surfacing | ✅ | tor validity row in doctor | doctor CLI integration (existing) | — |
+| Automated onion search | ❌ by policy | Ahmia/peer terms prohibit scraping without permission (research.md); user-initiated onion `web_fetch` only | — | ADR-0015 |
+
 ## Functional requirements (summary)
 
 Web search with ranked/deduped/attributed results ✅ · batch search with

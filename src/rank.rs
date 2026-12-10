@@ -8,16 +8,127 @@ pub struct Scored {
     pub score: f64,
 }
 
+/// Index family of a backend `source` string, for diminishing-returns
+/// fusion (change 007). Unknown sources return None and are never
+/// diminished (bench fixtures, future backends keep plain RRF).
+pub fn source_family(source: &str) -> Option<&'static str> {
+    let s = source;
+    if s.starts_with("searxng") {
+        Some("searxng")
+    } else if s.starts_with("brave") {
+        Some("brave")
+    } else if s.starts_with("tavily") {
+        Some("tavily")
+    } else if s.starts_with("ddg") {
+        Some("ddg")
+    } else if s.starts_with("github-api") {
+        Some("github")
+    } else if s.starts_with("crates-api") {
+        Some("crates")
+    } else if s.starts_with("npm-api") {
+        Some("npm")
+    } else if s.starts_with("hex-api") {
+        Some("hex")
+    } else if s.starts_with("pypi-api") {
+        Some("pypi")
+    } else if s.starts_with("osv-api") {
+        Some("osv")
+    } else if s.starts_with("arxiv-api") {
+        Some("arxiv")
+    } else if s.starts_with("openalex-api") {
+        Some("openalex")
+    } else if s.starts_with("llms-txt") {
+        Some("llms")
+    } else if s.starts_with("openapi") {
+        Some("openapi")
+    } else if s.starts_with("local-cache") {
+        Some("local")
+    } else {
+        None
+    }
+}
+
+/// Per-hit fusion weight by hit source + category intent.
+/// Official APIs are boosted inside their own category; the local
+/// cache list is demoted (its snippets are second-hand by construction).
+pub fn list_weight(source: &str, category: Category) -> f64 {
+    let fam = source_family(source);
+    match category {
+        Category::Packages if matches!(fam, Some("crates" | "npm" | "pypi" | "hex" | "github")) => {
+            1.25
+        }
+        Category::Github if fam == Some("github") => 1.3,
+        Category::Papers if matches!(fam, Some("arxiv" | "openalex")) => 1.2,
+        Category::Docs if matches!(fam, Some("llms" | "openapi")) => 1.2,
+        _ if fam == Some("local") => 0.7,
+        _ => 1.0,
+    }
+}
+
+/// Intent-dependent MMR lambda (diversity tradeoff): version-pinned
+/// and precision-shaped intents favour relevance; exploratory general
+/// search keeps more diversity.
+pub fn mmr_lambda(category: Category, version_pinned: bool) -> f64 {
+    if version_pinned {
+        0.9
+    } else {
+        match category {
+            Category::Papers | Category::Packages | Category::Github => 0.85,
+            Category::Docs | Category::General => 0.7,
+        }
+    }
+}
+
 /// Reciprocal Rank Fusion across per-backend ranked lists.
 /// score = sum over lists of 1 / (k + rank), rank is 1-based. k=60 default
 /// (Cormack et al.). Duplicate canonical URLs merge; the longest snippet
 /// wins so merged hits keep the most informative text.
 pub fn rrf_fuse(lists: &[Vec<SearchResult>], k: f64) -> Vec<Scored> {
+    rrf_fuse_weighted(lists, k, Category::General, true)
+}
+
+/// Weighted RRF (change 007): per-hit source/category weights plus
+/// diminishing returns when the SAME canonical hit is contributed by
+/// multiple lists from one known index family (agreement inside a
+/// family is weaker evidence than independent agreement — planner
+/// subqueries against one backend produce exactly that pattern, with
+/// already-fused mixed-source lists where per-hit source is the only
+/// honest signal). Hits with merged provenance (`a+b` sources created
+/// by an inner fusion) get weight 1.0 and no diminishing: their family
+/// is genuinely mixed. `plain=true` reproduces legacy equal-weight RRF
+/// exactly (used by `rrf_fuse`, whose behavior is preserved).
+pub fn rrf_fuse_weighted(
+    lists: &[Vec<SearchResult>],
+    k: f64,
+    category: Category,
+    plain: bool,
+) -> Vec<Scored> {
     let mut map: HashMap<String, Scored> = HashMap::new();
+    // Per-canonical-key count of past contributions per family.
+    let mut fam_counts: HashMap<String, HashMap<&'static str, usize>> = HashMap::new();
     for list in lists {
         for (i, hit) in list.iter().enumerate() {
             let key = canonicalize(&hit.url);
-            let add = 1.0 / (k + (i as f64) + 1.0);
+            let (fam, mut w) = if plain || hit.source.contains('+') {
+                (None, 1.0)
+            } else {
+                (
+                    source_family(&hit.source),
+                    list_weight(&hit.source, category),
+                )
+            };
+            if let Some(f) = fam {
+                let cnt = fam_counts
+                    .entry(key.clone())
+                    .or_default()
+                    .entry(f)
+                    .or_insert(0);
+                if *cnt > 0 {
+                    w *= (0.5f64).powi(*cnt as i32).max(0.25);
+                }
+                *cnt += 1;
+            }
+            let add = w / (k + (i as f64) + 1.0);
             match map.get_mut(&key) {
                 Some(s) => {
                     s.score += add;
@@ -464,7 +575,7 @@ pub fn cap_per_domain(scored: Vec<Scored>, cap: usize) -> Vec<Scored> {
 
 /// Full ranking pipeline used by the engine:
 /// RRF (k=60) -> capped signal multipliers (authority / version / language)
-/// -> SimHash+Jaccard dedup -> MMR (lambda=0.7) over the top candidates
+/// -> SimHash+Jaccard dedup -> MMR (intent lambda, see mmr_lambda) over the top candidates
 /// -> per-domain cap safety net.
 pub fn rank_results(lists: &[Vec<SearchResult>], category: Category) -> Vec<SearchResult> {
     rank_results_for_query(lists, category, "")
@@ -484,7 +595,7 @@ pub fn rank_results_for_query_version(
     query: &str,
     doc_version: Option<&str>,
 ) -> Vec<SearchResult> {
-    let mut fused = rrf_fuse(lists, 60.0);
+    let mut fused = rrf_fuse_weighted(lists, 60.0, category, false);
     for s in &mut fused {
         s.score *= authority_boost(&s.result.domain(), category);
         s.score *= match doc_version {
@@ -501,7 +612,12 @@ pub fn rank_results_for_query_version(
     } else {
         (&deduped[..], &[][..])
     };
-    let mut selected = mmr_select(head.to_vec(), 0.7, 30);
+    let lambda = mmr_lambda(
+        category,
+        doc_version.map(|v| !v.trim().is_empty()).unwrap_or(false)
+            || query_version(query).is_some(),
+    );
+    let mut selected = mmr_select(head.to_vec(), lambda, 30);
     selected.extend(tail.iter().cloned());
     let capped = cap_per_domain(selected, 3);
     capped.into_iter().map(|s| s.result).collect()
@@ -512,6 +628,100 @@ mod tests {
     use super::*;
     fn hit(url: &str, title: &str, snippet: &str, src: &str) -> SearchResult {
         SearchResult::new(url, title, snippet, src)
+    }
+    #[test]
+    fn weighted_rrf_family_diminishing_and_official_boost() {
+        // Same-family agreement counts less than independent agreement:
+        // A from two searxng lists vs B from brave+tavily (equal weights).
+        let a1 = vec![hit("https://a.example/1", "A", "x", "searxng")];
+        let a2 = vec![hit("https://a.example/1", "A", "x", "searxng")];
+        let b1 = vec![hit("https://b.example/2", "B", "x", "brave")];
+        let b2 = vec![hit("https://b.example/2", "B", "x", "tavily")];
+        let fused = rrf_fuse_weighted(&[a1, a2, b1, b2], 60.0, Category::General, false);
+        assert_eq!(fused[0].result.url, "https://b.example/2", "{fused:?}");
+        // Official-API boost inside its category: crates hit at rank 2
+        // outranks a generic web hit at rank 1 in Packages.
+        let web = vec![hit("https://blog.example/post", "P", "x", "searxng")];
+        let reg = vec![
+            hit("https://crates.io/crates/other", "O", "x", "crates-api"),
+            hit("https://crates.io/crates/serde", "S", "x", "crates-api"),
+        ];
+        let fused = rrf_fuse_weighted(&[web, reg], 60.0, Category::Packages, false);
+        let serde_pos = fused
+            .iter()
+            .position(|s| s.result.url.contains("serde"))
+            .unwrap();
+        let blog_pos = fused
+            .iter()
+            .position(|s| s.result.url.contains("blog.example"))
+            .unwrap();
+        assert!(serde_pos < blog_pos, "{fused:?}");
+        // Plain mode reproduces legacy equal-weight order (blog rank1 wins).
+        let fused_plain = rrf_fuse_weighted(
+            &[
+                vec![hit("https://blog.example/post", "P", "x", "searxng")],
+                vec![
+                    hit("https://crates.io/crates/other", "O", "x", "crates-api"),
+                    hit("https://crates.io/crates/serde", "S", "x", "crates-api"),
+                ],
+            ],
+            60.0,
+            Category::Packages,
+            true,
+        );
+        assert_eq!(fused_plain[0].result.url, "https://blog.example/post");
+        // Unknown sources: never diminished, weight 1.
+        assert_eq!(source_family("A"), None);
+        assert_eq!(list_weight("A", Category::Packages), 1.0);
+        assert_eq!(list_weight("local-cache", Category::General), 0.7);
+    }
+    #[test]
+    fn rrf_fuse_preserves_legacy_plain_behavior_with_known_sources() {
+        // B1 regression: rrf_fuse must stay equal-weight legacy RRF even
+        // for known sources (no family diminishing, no local demotion).
+        let a1 = vec![hit("https://a.example/1", "A", "x", "searxng")];
+        let a2 = vec![hit("https://a.example/1", "A", "x", "searxng")];
+        let b1 = vec![hit("https://b.example/2", "B", "x", "local-cache")];
+        let fused = rrf_fuse(&[a1, a2, b1], 60.0);
+        // A gets 2 full contributions (2/61) > B (1/61): legacy order.
+        assert_eq!(fused[0].result.url, "https://a.example/1", "{fused:?}");
+        assert!((fused[0].score - 2.0 / 61.0).abs() < 1e-12);
+    }
+    #[test]
+    fn merged_source_hits_get_no_boost_or_diminishing() {
+        // B2: planner-fused lists carry merged provenance ("a+b");
+        // those hits must neither receive the official boost nor be
+        // diminished — weight is exactly legacy 1/(k+rank).
+        let web = vec![hit("https://blog.example/post", "P", "x", "searxng")];
+        let mixed = vec![
+            hit(
+                "https://crates.io/crates/other",
+                "O",
+                "x",
+                "crates-api+searxng",
+            ),
+            hit(
+                "https://crates.io/crates/serde",
+                "S",
+                "x",
+                "searxng+crates-api",
+            ),
+        ];
+        let fused = rrf_fuse_weighted(&[web, mixed], 60.0, Category::Packages, false);
+        // No 1.25 boost: blog rank-1 (1/61) still beats serde rank-2 (1/62).
+        assert_eq!(
+            fused[0].result.url, "https://blog.example/post",
+            "{fused:?}"
+        );
+    }
+    #[test]
+    fn mmr_lambda_by_intent() {
+        assert_eq!(mmr_lambda(Category::Docs, true), 0.9);
+        assert_eq!(mmr_lambda(Category::Papers, false), 0.85);
+        assert_eq!(mmr_lambda(Category::Packages, false), 0.85);
+        assert_eq!(mmr_lambda(Category::Github, false), 0.85);
+        assert_eq!(mmr_lambda(Category::General, false), 0.7);
+        assert_eq!(mmr_lambda(Category::Docs, false), 0.7);
     }
     #[test]
     fn rrf_rewards_agreement() {

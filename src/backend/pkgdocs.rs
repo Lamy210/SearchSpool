@@ -156,6 +156,29 @@ fn valid_name(name: &str, eco: &str) -> bool {
     }
 }
 
+/// Synthesized versioned doc URL (review MEDIUM-2): only dotted-exact
+/// versions (numeric dotted segments) are interpolated for
+/// crates/npm/hex — bare majors and `1.2.x` would 404. PyPI is exempt:
+/// its versioned endpoint is validated by the 404->latest fallback.
+fn versioned_doc_url(eco: &str, name: &str, ver: &str) -> Option<String> {
+    let dotted_exact = ver.split('.').count() >= 2
+        && ver
+            .split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    if !dotted_exact {
+        return None;
+    }
+    match eco {
+        "crates" => Some(format!("https://docs.rs/{name}/{ver}")),
+        "npm" => Some(format!(
+            "https://www.npmjs.com/package/{}/v/{ver}",
+            name.replace('/', "%2F")
+        )),
+        "hex" => Some(format!("https://hexdocs.pm/{name}/{ver}/")),
+        _ => None,
+    }
+}
+
 fn push_url(out: &mut Vec<SearchResult>, url: &str, title: String, eco: &str) {
     let u = url.trim();
     if let Ok(mut parsed) = url::Url::parse(u) {
@@ -295,6 +318,7 @@ impl PkgDocsBackend {
         &self,
         eco: &str,
         name: &str,
+        version: Option<&str>,
         out: &mut Vec<SearchResult>,
     ) -> Result<(), BackendError> {
         if !valid_name(name, eco) {
@@ -324,6 +348,11 @@ impl PkgDocsBackend {
                 if let Some(r) = &v.krate.repository {
                     push_url(out, &clean_repo_url(r), format!("{nm} repository"), eco);
                 }
+                if let Some(ver) = version {
+                    if let Some(u) = versioned_doc_url("crates", nm, ver) {
+                        push_url(out, &u, format!("{nm} {ver} documentation"), eco);
+                    }
+                }
             }
             "npm" => {
                 let enc = name.replace('/', "%2F");
@@ -334,6 +363,11 @@ impl PkgDocsBackend {
                     .map_err(|e| BackendError::Parse(format!("npm latest: {e}")))?;
                 if let Some(h) = &v.homepage {
                     push_url(out, h, format!("{name} homepage"), eco);
+                }
+                if let Some(ver) = version {
+                    if let Some(u) = versioned_doc_url("npm", name, ver) {
+                        push_url(out, &u, format!("{name} {ver}"), eco);
+                    }
                 }
                 if let Some(r) = &v.repository {
                     if !r.url().is_empty() {
@@ -349,9 +383,22 @@ impl PkgDocsBackend {
             "pypi" => {
                 // PyPI JSON includes full release history: needs the
                 // same 8MB cap as the pypi-api backend (review M2).
-                let bytes = self
-                    .get_capped_max(&format!("https://pypi.org/pypi/{name}/json"), 8_000_000)
-                    .await?;
+                // Version-aware: prefer the versioned metadata endpoint.
+                let pypi_url = match version {
+                    Some(ver) => format!("https://pypi.org/pypi/{name}/{ver}/json"),
+                    None => format!("https://pypi.org/pypi/{name}/json"),
+                };
+                let bytes = match self.get_capped_max(&pypi_url, 8_000_000).await {
+                    Ok(b) => b,
+                    Err(BackendError::Empty) if version.is_some() => {
+                        self.get_capped_max(
+                            &format!("https://pypi.org/pypi/{name}/json"),
+                            8_000_000,
+                        )
+                        .await?
+                    }
+                    Err(e) => return Err(e),
+                };
                 let v: PypiDoc = serde_json::from_slice(&bytes)
                     .map_err(|e| BackendError::Parse(format!("pypi json: {e}")))?;
                 if let Some(pu) = &v.info.project_urls {
@@ -401,6 +448,11 @@ impl PkgDocsBackend {
                     };
                     push_url(out, &v.meta.links[k], format!("{name} {kind}"), eco);
                 }
+                if let Some(ver) = version {
+                    if let Some(u) = versioned_doc_url("hex", name, ver) {
+                        push_url(out, &u, format!("{name} {ver} documentation"), eco);
+                    }
+                }
             }
             _ => {}
         }
@@ -428,8 +480,12 @@ impl SearchBackend for PkgDocsBackend {
             };
             let mut out: Vec<SearchResult> = Vec::new();
             let mut last_err: Option<BackendError> = None;
+            let version = crate::planner::strong_version(query);
             for eco in ecos {
-                match self.resolve_one(eco, &name, &mut out).await {
+                match self
+                    .resolve_one(eco, &name, version.as_deref(), &mut out)
+                    .await
+                {
                     Ok(()) => {}
                     Err(BackendError::Empty) => {
                         // A correct 404 dominates an earlier wrong-shape
@@ -525,6 +581,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v.repository.unwrap().url(), "https://github.com/a/b");
+    }
+    #[test]
+    fn versioned_doc_url_requires_dotted_exact() {
+        assert_eq!(
+            versioned_doc_url("crates", "serde", "1.0.219").as_deref(),
+            Some("https://docs.rs/serde/1.0.219")
+        );
+        assert_eq!(versioned_doc_url("crates", "serde", "16"), None);
+        assert_eq!(
+            versioned_doc_url("npm", "react", "19.1.0").as_deref(),
+            Some("https://www.npmjs.com/package/react/v/19.1.0")
+        );
+        assert_eq!(
+            versioned_doc_url("npm", "@scope/pkg", "2.0.1").as_deref(),
+            Some("https://www.npmjs.com/package/@scope%2Fpkg/v/2.0.1")
+        );
+        assert_eq!(versioned_doc_url("hex", "ecto", "3.12.x"), None);
+        assert_eq!(versioned_doc_url("pypi", "django", "5.0"), None);
     }
     #[test]
     fn push_url_rejects_non_http() {

@@ -96,16 +96,24 @@ pub fn parse_llms_txt(text: &str, base: &url::Url) -> Vec<(String, String, Strin
 }
 
 /// Parse sitemap `<loc>` entries into (page_urls, child_sitemap_urls).
+/// Tolerates attributes on `<loc …>`, CDATA wrappers, and `&amp;`.
 pub fn parse_sitemap(text: &str) -> (Vec<String>, Vec<String>) {
     let mut pages = Vec::new();
     let mut children = Vec::new();
     let mut rest = text;
-    while let Some(start) = rest.find("<loc>") {
-        let after = &rest[start + 5..];
+    while let Some(start) = rest.find("<loc") {
+        let after_tag = &rest[start + 4..];
+        let Some(gt) = after_tag.find('>') else { break };
+        let after = &after_tag[gt + 1..];
         let Some(end) = after.find("</loc>") else {
             break;
         };
-        let loc = after[..end].trim().to_string();
+        let raw = after[..end].trim();
+        let inner = raw
+            .strip_prefix("<![CDATA[")
+            .and_then(|s| s.strip_suffix("]]>"))
+            .unwrap_or(raw);
+        let loc = inner.trim().replace("&amp;", "&");
         if loc.ends_with(".xml") || loc.ends_with(".xml.gz") {
             children.push(loc);
         } else if !loc.is_empty() {
@@ -177,17 +185,39 @@ impl SearchBackend for LlmsTxtBackend {
                 return Ok(out);
             }
             // Sitemap fallback: page URLs scored by query-term overlap.
+            // Transient/server failures propagate (review M4) instead of
+            // being swallowed into breaker-neutral Empty.
             let sm_url = format!("{origin_s}/sitemap.xml");
-            if let Ok(fetched) = self.fetcher.fetch_url(&sm_url).await {
+            let sm_fetched = match self.fetcher.fetch_url(&sm_url).await {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    let be = fetcher_error(e);
+                    if !matches!(be, BackendError::Empty) && last_err.is_none() {
+                        last_err = Some(be);
+                    }
+                    None
+                }
+            };
+            if let Some(fetched) = sm_fetched {
                 if !fetched.is_html {
                     let text = crate::fetch::decode_body(&fetched.body, &fetched.content_type);
                     let (mut pages, children) = parse_sitemap(&text);
-                    if pages.is_empty() {
-                        if let Some(child) = children.first() {
-                            if let Ok(cu) = origin.join(child) {
-                                if let Ok(cf) = self.fetcher.fetch_url(cu.as_str()).await {
+                    // Sitemap index: follow up to 3 children until pages appear.
+                    for child in children.iter().take(3) {
+                        if !pages.is_empty() {
+                            break;
+                        }
+                        if let Ok(cu) = origin.join(child) {
+                            match self.fetcher.fetch_url(cu.as_str()).await {
+                                Ok(cf) => {
                                     let ct = crate::fetch::decode_body(&cf.body, &cf.content_type);
                                     pages = parse_sitemap(&ct).0;
+                                }
+                                Err(e) => {
+                                    let be = fetcher_error(e);
+                                    if !matches!(be, BackendError::Empty) && last_err.is_none() {
+                                        last_err = Some(be);
+                                    }
                                 }
                             }
                         }
@@ -274,6 +304,13 @@ mod tests {
         assert_eq!(pages.len(), 2);
         assert_eq!(children, vec!["https://ex.com/sitemap2.xml".to_string()]);
         assert!(pages[0].contains("tokio"));
+    }
+    #[test]
+    fn sitemap_tolerates_attrs_cdata_and_amp() {
+        let xml = "<urlset><url><loc type=\"page\"><![CDATA[https://ex.com/a?x=1&amp;y=2]]></loc></url><url><loc>https://ex.com/b</loc></url></urlset>";
+        let (pages, _) = parse_sitemap(xml);
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0], "https://ex.com/a?x=1&y=2");
     }
     #[test]
     fn parses_llms_links_and_resolves_relative() {

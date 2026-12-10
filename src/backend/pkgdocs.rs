@@ -1,8 +1,12 @@
 use super::{BackendError, BoxFut, SearchBackend};
+use crate::engine::TokenBucket;
 use crate::model::SearchResult;
 use serde::Deserialize;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-/// Package-to-docs resolver (deep `packages` only, change 009): given a
+/// Package-to-docs resolver (Packages category: deep fan-out plus
+/// fast-mode fallback, change 009): given a
 /// package name (and optional ecosystem hint) in the query, ask the
 /// official registries' metadata endpoints for the canonical
 /// documentation/homepage/repository URLs and emit them as results.
@@ -10,11 +14,34 @@ use serde::Deserialize;
 /// suspend — registry APIs stayed available throughout (change 005).
 pub struct PkgDocsBackend {
     client: reqwest::Client,
+    crates_bucket: Option<Arc<TokenBucket>>,
+    hex_bucket: Option<Arc<TokenBucket>>,
 }
 
 impl PkgDocsBackend {
     pub fn new(client: reqwest::Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            crates_bucket: None,
+            hex_bucket: None,
+        }
+    }
+    /// Share the engine's per-host buckets for crates.io/Hex legs so
+    /// combined rates respect upstream per-host policies (review H1).
+    pub fn with_host_buckets(
+        mut self,
+        crates: Option<Arc<TokenBucket>>,
+        hex: Option<Arc<TokenBucket>>,
+    ) -> Self {
+        self.crates_bucket = crates;
+        self.hex_bucket = hex;
+        self
+    }
+    async fn host_gate(&self, bucket: &Option<Arc<TokenBucket>>) -> bool {
+        match bucket {
+            None => true,
+            Some(b) => b.acquire(Instant::now() + Duration::from_secs(3)).await,
+        }
     }
 }
 
@@ -35,6 +62,10 @@ const SKIP: &[&str] = &[
     "crate",
     "package",
     "packages",
+    "nodejs",
+    "node.js",
+    "elixir",
+    "erlang",
 ];
 
 fn norm_tokens(query: &str) -> Vec<String> {
@@ -92,19 +123,57 @@ fn package_name(query: &str) -> Option<String> {
     None
 }
 
+/// Per-ecosystem package-name allowlist (review M1): the name goes into
+/// a URL path segment, so anything outside the registry's name grammar
+/// (traversal, `?`, `#`, `%`, `:`...) rejects the leg instead of reaching
+/// the URL parser's normalization.
+fn valid_name(name: &str, eco: &str) -> bool {
+    if name.contains("..") || name.len() > 214 {
+        return false;
+    }
+    let seg_ok = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .next()
+                .map(|c| c.is_ascii_alphanumeric())
+                .unwrap_or(false)
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    match eco {
+        "npm" => {
+            if let Some(rest) = name.strip_prefix('@') {
+                let mut parts = rest.split('/');
+                let (a, b) = (parts.next(), parts.next());
+                parts.next().is_none()
+                    && a.map(seg_ok).unwrap_or(false)
+                    && b.map(|x| seg_ok(&x.to_ascii_lowercase())).unwrap_or(false)
+            } else {
+                seg_ok(&name.to_ascii_lowercase())
+            }
+        }
+        _ => seg_ok(name),
+    }
+}
+
 fn push_url(out: &mut Vec<SearchResult>, url: &str, title: String, eco: &str) {
     let u = url.trim();
-    if let Ok(parsed) = url::Url::parse(u) {
-        if (parsed.scheme() == "http" || parsed.scheme() == "https")
-            && parsed.host_str().is_some()
-            && !out.iter().any(|r| r.url == u)
+    if let Ok(mut parsed) = url::Url::parse(u) {
+        if (parsed.scheme() == "http" || parsed.scheme() == "https") && parsed.host_str().is_some()
         {
-            out.push(SearchResult::new(
-                u.to_string(),
-                title,
-                format!("{eco} package metadata (official link)"),
-                "pkg-docs",
-            ));
+            // Registry metadata is package-author controlled: never emit
+            // credentialed URLs, and label provenance honestly.
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            let clean = parsed.to_string();
+            if !out.iter().any(|r| r.url == clean) {
+                out.push(SearchResult::new(
+                    clean,
+                    title,
+                    format!("{eco} package metadata (registry link)"),
+                    "pkg-docs",
+                ));
+            }
         }
     }
 }
@@ -141,9 +210,22 @@ struct NpmLatest {
     repository: Option<NpmRepo>,
 }
 #[derive(Debug, Deserialize)]
-struct NpmRepo {
-    #[serde(default)]
-    url: String,
+#[serde(untagged)]
+enum NpmRepo {
+    Obj {
+        #[serde(default)]
+        url: String,
+    },
+    Str(String),
+}
+
+impl NpmRepo {
+    fn url(&self) -> &str {
+        match self {
+            NpmRepo::Obj { url } => url,
+            NpmRepo::Str(s) => s,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -181,6 +263,10 @@ impl PkgDocsBackend {
     }
 
     async fn get_capped(&self, url: &str) -> Result<Vec<u8>, BackendError> {
+        self.get_capped_max(url, 2_000_000).await
+    }
+
+    async fn get_capped_max(&self, url: &str, cap: usize) -> Result<Vec<u8>, BackendError> {
         let resp = self
             .client
             .get(url)
@@ -202,7 +288,7 @@ impl PkgDocsBackend {
         if !status.is_success() {
             return Err(super::status_error(status, None));
         }
-        super::read_capped(resp, 2_000_000).await
+        super::read_capped(resp, cap).await
     }
 
     async fn resolve_one(
@@ -211,8 +297,14 @@ impl PkgDocsBackend {
         name: &str,
         out: &mut Vec<SearchResult>,
     ) -> Result<(), BackendError> {
+        if !valid_name(name, eco) {
+            return Err(BackendError::Empty);
+        }
         match eco {
             "crates" => {
+                if !self.host_gate(&self.crates_bucket).await {
+                    return Err(BackendError::Empty);
+                }
                 let bytes = self
                     .get_capped(&format!("https://crates.io/api/v1/crates/{name}"))
                     .await?;
@@ -244,10 +336,10 @@ impl PkgDocsBackend {
                     push_url(out, h, format!("{name} homepage"), eco);
                 }
                 if let Some(r) = &v.repository {
-                    if !r.url.is_empty() {
+                    if !r.url().is_empty() {
                         push_url(
                             out,
-                            &clean_repo_url(&r.url),
+                            &clean_repo_url(r.url()),
                             format!("{name} repository"),
                             eco,
                         );
@@ -255,8 +347,10 @@ impl PkgDocsBackend {
                 }
             }
             "pypi" => {
+                // PyPI JSON includes full release history: needs the
+                // same 8MB cap as the pypi-api backend (review M2).
                 let bytes = self
-                    .get_capped(&format!("https://pypi.org/pypi/{name}/json"))
+                    .get_capped_max(&format!("https://pypi.org/pypi/{name}/json"), 8_000_000)
                     .await?;
                 let v: PypiDoc = serde_json::from_slice(&bytes)
                     .map_err(|e| BackendError::Parse(format!("pypi json: {e}")))?;
@@ -284,6 +378,9 @@ impl PkgDocsBackend {
                 }
             }
             "hex" => {
+                if !self.host_gate(&self.hex_bucket).await {
+                    return Err(BackendError::Empty);
+                }
                 let bytes = self
                     .get_capped(&format!("https://hex.pm/api/packages/{name}"))
                     .await?;
@@ -334,8 +431,20 @@ impl SearchBackend for PkgDocsBackend {
             for eco in ecos {
                 match self.resolve_one(eco, &name, &mut out).await {
                     Ok(()) => {}
-                    Err(BackendError::Empty) => {}
-                    Err(e) => last_err = Some(e),
+                    Err(BackendError::Empty) => {
+                        // A correct 404 dominates an earlier wrong-shape
+                        // parse error from another registry (review M3).
+                        if matches!(last_err, Some(BackendError::Parse(_))) {
+                            last_err = None;
+                        }
+                    }
+                    Err(e) => {
+                        if !matches!(last_err, Some(BackendError::Parse(_)))
+                            || !matches!(e, BackendError::Parse(_))
+                        {
+                            last_err = Some(e);
+                        }
+                    }
                 }
                 if out.len() >= count.max(1) {
                     break;
@@ -380,7 +489,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            clean_repo_url(&v.repository.unwrap().url),
+            clean_repo_url(v.repository.unwrap().url()),
             "https://github.com/a/b"
         );
         let v: PypiDoc = serde_json::from_str(
@@ -393,6 +502,29 @@ mod tests {
         )
         .unwrap();
         assert!(v.meta.links.contains_key("Docs"));
+    }
+    #[test]
+    fn valid_name_allowlist_per_ecosystem() {
+        assert!(valid_name("serde", "crates"));
+        assert!(valid_name("my-pkg_2", "pypi"));
+        assert!(!valid_name("../etc", "crates"));
+        assert!(!valid_name("a/b", "crates"));
+        assert!(!valid_name("a%2fb", "npm"));
+        assert!(!valid_name("a?b", "pypi"));
+        assert!(!valid_name("a:b", "hex"));
+        assert!(!valid_name("-leading-dash", "crates"));
+        assert!(valid_name("@scope/pkg-name", "npm"));
+        assert!(!valid_name("@scope/", "npm"));
+        assert!(!valid_name("@scope/a/b", "npm"));
+        assert!(!valid_name("a..b", "crates"));
+    }
+    #[test]
+    fn npm_repository_string_shape() {
+        let v: NpmLatest = serde_json::from_str(
+            r#"{"homepage":"https://example.com","repository":"https://github.com/a/b"}"#,
+        )
+        .unwrap();
+        assert_eq!(v.repository.unwrap().url(), "https://github.com/a/b");
     }
     #[test]
     fn push_url_rejects_non_http() {

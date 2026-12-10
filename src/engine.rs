@@ -135,7 +135,7 @@ impl TokenBucket {
             self.update_rate(|r| (r * 1.1).min(hi));
         }
     }
-    async fn acquire(&self, deadline: Instant) -> bool {
+    pub(crate) async fn acquire(&self, deadline: Instant) -> bool {
         loop {
             // Refill + consume atomically under one lock hold: concurrent
             // acquirers cannot all observe the same token (round-4 MEDIUM).
@@ -374,8 +374,14 @@ impl Engine {
         let llmstxt_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
             crate::backend::llmstxt::LlmsTxtBackend::new(fetcher.clone()),
         ));
+        // Shared per-host buckets (review H1): pkg-docs' crates/hex legs
+        // draw from the SAME buckets as crates-api/hex-api so combined
+        // rates respect crates.io's 1 req/s policy and Hex's ceiling.
+        let crates_bucket = Arc::new(TokenBucket::new(1.0, 1.0));
+        let hex_bucket = Arc::new(TokenBucket::new(100.0 / 60.0, 20.0));
         let pkgdocs_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
-            crate::backend::pkgdocs::PkgDocsBackend::new(client.clone()),
+            crate::backend::pkgdocs::PkgDocsBackend::new(client.clone())
+                .with_host_buckets(Some(crates_bucket.clone()), Some(hex_bucket.clone())),
         ));
         let openapi_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
             crate::backend::openapi::OpenApiBackend::new(fetcher.clone()),
@@ -424,6 +430,10 @@ impl Engine {
                 })
                 .collect();
         let search_sem = Arc::new(tokio::sync::Semaphore::new(cfg.search_concurrency.max(1)));
+        let mut rate_buckets_map: std::collections::HashMap<String, Arc<TokenBucket>> =
+            std::collections::HashMap::new();
+        rate_buckets_map.insert("crates-api".to_string(), crates_bucket);
+        rate_buckets_map.insert("hex-api".to_string(), hex_bucket);
         Arc::new(Self {
             fetcher,
             cfg,
@@ -447,7 +457,7 @@ impl Engine {
             backend_stats: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             traces: std::sync::Mutex::new(std::collections::HashMap::new()),
             metrics: crate::metrics::EngineMetrics::default(),
-            rate_buckets: std::sync::Mutex::new(std::collections::HashMap::new()),
+            rate_buckets: std::sync::Mutex::new(rate_buckets_map),
             breakers: std::sync::Mutex::new(std::collections::HashMap::new()),
             extract_sem: Arc::new(tokio::sync::Semaphore::new(2)),
             backend_fingerprint,

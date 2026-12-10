@@ -11,7 +11,7 @@ Unverified items are never reported as passed.
 |---|---|---|---|---|
 | Shared daemon + singleton lock + graceful shutdown | ✅ | `src/daemon.rs`, serve-http lock/health/SIGTERM | unit: lock alive/stale; live smoke: start/status/health/stop + second-instance refusal | daemon lifecycle verified manually 2026-12-11 |
 | Trust-boundary cache separation | 🟡 | policy_fp namespaces cache (existing); daemon is single-user by design (loopback/token) — multi-tenant separation ❌ documented in ADR-0011 | policy reopen integration test (earlier PR) | healthz reports namespace prefix |
-| doctor / setup / OpenCode connection | 🟡 | doctor+setup CLI ✅; OpenCode live connection smoke ❌ (manual ops item, config snippets verified against OpenCode v2 docs) | integration: doctor/setup/stats/service CLI test | doctor vs dead SearXNG verified live |
+| doctor / setup / OpenCode connection | ✅ | doctor+setup CLI ✅; OpenCode real connection verified 2026-12-11 (remote MCP to daemon `/mcp`, 1 sequential + 2 concurrent `opencode run` sessions, each executing `web_search`; daemon `searches` 0→3) | integration: doctor/setup/stats/service CLI test | live OpenCode v2.3.2 sessions recorded in `docs/benchmark.md` |
 | launchd/systemd user service | ✅ generation / ⚠ load unverified | plist/unit generators + install/uninstall (0600) | unit: file contents; integration: systemd install/uninstall in temp HOME | `--load` not executed in tests |
 | Observability metrics | ✅ | engine/cache/flight/backend/pool/token/RSS counters; stats CLI + cache_stats extension + /healthz | unit: percentile/RSS; integration: stats JSON shape | daemon healthz smoke |
 
@@ -56,10 +56,26 @@ Unverified items are never reported as passed.
 
 | Task | Status | Implementation | Acceptance tests | Measurement |
 |---|---|---|---|---|
-| Golden dataset 110q (en70/ja40) + runner | ✅ harness / 🟡 representative rates unverified | `tests/golden/queries.jsonl`, `bench --golden` (paced, failures counted, redirect-resolved hits) | unit: parse/hit/version scoring | Live local-SearXNG run 2026-12-11: ok=26/110 (official APIs), 84 upstream-empty failures counted; hit@10 over ok only — NOT representative, pre-fix scorer (superseded; see benchmark.md) |
+| Golden dataset 110q (en70/ja40) + runner | ✅ harness / 🟡 representative rates unverified | `tests/golden/queries.jsonl`, `bench --golden` (paced, failures counted, redirect-resolved hits, per-category breakdown since change 005) | unit: parse/hit/version scoring + rate denominators | 2026-12-10 rerun (change 005): ok=36/110; docs 0/70 (brave engine empty/throttled all run), packages 15/15 hit@10 0.800, papers 15/15 hit@10 0.267 (arxiv-api ok=15), github 6/10 hit@10 0.000; see benchmark.md. Representative docs rate still unverified (upstream-bound) |
 | npm/Hex/PyPI/OSV registry backends | ✅ | `src/backend/{npm,hex,pypi,osv}.rs`, deep packages fan-out | unit parse tests ×4 | Live: packages queries ok=15/15 via official APIs while web engines suspended |
 | pub.dev | ❌ deferred | No official search API exists (ADR-0012); undocumented endpoint not used | — | research-verified 2026-12-10 |
 | GitHub/crates deep (existing) | ✅ | unchanged | existing tests | github ok=6/10 in golden live run |
+
+## Search Reliability (change 005, 2026-12-11)
+
+| Task | Status | Implementation | Acceptance tests | Measurement |
+|---|---|---|---|---|
+| Circuit breaker + provider health | ✅ | `src/engine.rs` per-backend breaker (3 failures → open 5s, probe-failure doubling to 60s cap, half-open single probe); `BackendError::CircuitOpen`; state in `/healthz` + stats snapshots (`src/metrics.rs`) | unit: state-machine transitions (injected time); integration: `circuit_breaker_opens_after_consecutive_failures` (fail-fast, `circuit_open` trace) | daemon healthz showed `closed/0` after successes (live OpenCode run) |
+| Adaptive token-bucket rates | ✅ | atomic rate: halve on upstream 429, +10% per 20-success streak to cap, per-kind floors (`src/engine.rs` `TokenBucket`) | unit: `token_bucket_adapts_down_and_recovers` | — (behavioral, unit-verified) |
+| Official-API priority fallback (fast) | ✅ | fast mode: web chain empty → category registries sequentially (github; crates→npm→Hex→PyPI→OSV) before failing; deep unchanged parallel fan-out | integration coverage via existing suite + reviewer round | golden rerun recorded in benchmark.md |
+| Stale-if-error search | ✅ | same cache key (policy+provider fingerprints): expired entry served marked `[stale-if-error: cached Ns ago]`, within budget (`src/cache.rs` `get_search_any`) | integration: `stale_if_error_serves_expired_search_and_fetch` | mock-verified |
+| Stale-if-error fetch | ✅ | expired same-policy copy served ONLY on transient errors (timeout/transport/5xx/DNS/body-read/robots-unreachable); explicit robots disallow never stale; marked in tail. RobotsDecision enum distinguishes unreachable vs disallowed (`src/fetch.rs`) | integration: stale fetch served; `explicit_robots_disallow_never_serves_stale`; unit: robots outcome/decision mapping | mock-verified |
+| llms.txt + OpenAPI discovery (deep docs) | ✅ | `src/backend/{llmstxt,openapi}.rs` via SSRF-guarded Fetcher (robots enforced); origin from query URL/host token; JSON spec structural parse, YAML best-effort scan | unit: parse/origin tests; integration: `deep_docs_backends_via_mock_llms_and_openapi` | mock-verified; live docs sites ⚠ |
+| arXiv + OpenAlex (deep papers) | ✅ | `src/backend/{arxiv,openalex}.rs` keyless official APIs; buckets 1/3s (arXiv polite) and 5/s (OpenAlex) | unit: Atom split-parse + JSON shape tests | live papers ⚠ (upstream-dependent, see benchmark rerun) |
+| Golden per-category metrics | ✅ harness | `bench --golden` prints `golden_by_category` (total/ok/ok_rate/hit@10-ok/hit@10-all/versioned) with failures in every denominator (`src/bench.rs`) | unit: `rate_str_denominators` | 2026-12-11 rerun in benchmark.md |
+| FTS vs naive-scan profile | ✅ harness | `bench --bigdb` prints `fts_profile` (FTS5 p50 vs decompress-scan of all pages + hit counts); OSS comparison note in `docs/research.md` | bench bigdb section | 100MB run in benchmark.md |
+| Release workflow SHA pinning | ✅ file | every third-party Action pinned to full SHA in ci.yml+release.yml (attest pin unchanged); rust-toolchain steps carry explicit `toolchain:` (SHA ref cannot encode it) | YAML parsed (ruby psych); tag↔version + bench-smoke steps unchanged | first-tag execution still unverified until alpha tag |
+| Alpha prep `0.1.0-alpha.1` | 🟡 prep only | version bump (+MCP server version), `CHANGELOG.md`, alpha-vs-formal gate table (`docs/release.md`), claims check (`docs/performance.md`) | `cargo test` green at bumped version | tag/publish only after merge + green main CI (not done by design) |
 
 ## Functional requirements (summary)
 

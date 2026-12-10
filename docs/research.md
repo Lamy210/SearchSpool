@@ -199,3 +199,22 @@ Sigstore flow). Publishing via `gh` CLI in a single publisher job
 holding contents:write — deferred). MSRV: dedicated toolchain job
 rather than cargo-msrv in CI (verified locally at 1.89 — rusqlite
 0.43/uuid 1.29 declare 1.89).
+
+## FTS profiling vs naive scan (2026-12-11, change 005)
+
+Local cache search uses SQLite FTS5 (trigram tokenizer, BM25) inside the
+same rusqlite-bundled store as the cache — no Tantivy/second index.
+Alternatives considered: Tantivy (standalone BM25 index; rejected for
+0.x churn + binary size, see MCP/Rust section above), Meilisearch /
+Typesense sidecars (extra service process — violates single-binary),
+naive decompress-and-scan (no index maintenance, but O(corpus) per
+query with zstd decompression of every page).
+
+Measured locally with `bench --bigdb <MB>`: the runner now prints an
+`fts_profile` line comparing FTS5 lookup (median of 5) against a naive
+decompress+substring scan of every cached page on the identical corpus
+(`cache.all_canonicals()`), with hit counts for both. Numbers are
+recorded in docs/benchmark.md per run — upstream/OSS numbers are never
+quoted as local results (AGENTS.md rule 5). Revisit Tantivy only if the
+naive baseline or FTS5 p50 at 100MB misses the docs/performance.md
+targets.

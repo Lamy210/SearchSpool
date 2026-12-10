@@ -27,6 +27,29 @@
 Manual re-run: Actions → Release → Run workflow **from the tag ref** with an existing tag (dispatching from a branch tip makes the attestation predicate point at that branch, not the tag — build/SBOM still use the tag checkout).
 Reruns overwrite assets (`--clobber`) and re-attest.
 
+## Alpha vs formal release gates
+
+Alpha (`v0.1.0-alpha.1` prep) exists for functional feedback; it does
+not claim the formal performance/quality targets are met.
+
+| Gate | Alpha `0.1.0-alpha.1` | Formal release |
+|---|---|---|
+| CI green on `main` (fmt/clippy both features/test/audit, MSRV 1.89) | required | required |
+| Release workflow: both binaries × both targets, `--version` + `bench` smoke per arch | required | required |
+| SBOM + `SHA256SUMS` + `actions/attest` provenance | required | required |
+| Tag == `Cargo.toml` version check (workflow step) | required | required |
+| All third-party Actions SHA-pinned | required | required |
+| Golden set: representative live run recorded (failures counted) | recorded honestly, may be upstream-throttled | per-category ok/hit rates measured under representative conditions; deviations documented, not hidden |
+| 30-agent load + task simulation live | recorded honestly | measured; failures counted |
+| 24 h soak | not required | required |
+| Real OpenCode MCP connection + multi-session verification | recorded if run (see benchmark.md) | required |
+| Download-asset verification (`sha256sum -c`, `gh attestation verify`) on the published tag | required after publish | required |
+| `docs/performance.md` claims updated from measurements only | claims check section maintained | all ✅ backed by measurements |
+
+Publishing the alpha tag happens only after the reliability change
+merges and `main` CI is green — preparation (version bump, CHANGELOG,
+this table) lands in the same PR, the tag does not.
+
 ## Dependency policy
 
 - Dependabot opens weekly PRs for Cargo and GitHub Actions. Compat =

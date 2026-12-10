@@ -19,6 +19,19 @@ not passed.
 | 24 h continuous | pass | not run | ⚠️ |
 | Mandatory API cost | ¥0 | no key required to run; optional Brave key off unless configured | ✅ |
 
+## Alpha claims check (0.1.0-alpha.1 prep)
+
+What the alpha does and does not claim, per the gate table in
+`docs/release.md`:
+
+- Claimed (measured locally): idle RSS, cache-hit search latency,
+  structural token budgets, extraction token reduction on fixtures,
+  local parallel-agent/cache behaviour, FTS-vs-naive profile method.
+- Not claimed: representative WAN fast-search P95, live golden/load
+  success rates (upstream throttling during development — see
+  `docs/benchmark.md`, failures counted), 24 h soak, working-RSS soak.
+  These remain formal-release gates, not alpha blockers.
+
 ## Where time goes (design intent)
 
 Search latency is dominated by the upstream backend (network), not by

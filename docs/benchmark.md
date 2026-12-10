@@ -257,6 +257,16 @@ run's docs=4 was upstream variance, not a planner effect. Latency
 p95 12.4s includes per-result redirect resolution in the harness;
 the search itself is now bounded by one shared mode deadline.
 
+Change 007 ranking (2026-12-10): offline bench synthetic nDCG@10
+0.887 -> 0.915. Attribution: the synthetic fixture uses unknown
+sources ("A"/"B"), so weights/diminishing do NOT apply there — the
+delta comes from intent MMR lambda alone (Github 0.85, versioned
+0.9 vs flat 0.7). Per-hit source weights (1.2-1.3 official boosts,
+0.7 local demotion, same-family diminishing) are heuristic constants,
+fixture-tested for direction only; no golden ablation exists while
+upstream windows throttle docs queries. Do not quote 0.915 as
+evidence for the weights.
+
 ## Before/after protocol (for future changes)
 
 1. Record `git rev`, build flags, machine, backend, date.

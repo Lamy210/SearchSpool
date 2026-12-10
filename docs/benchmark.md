@@ -267,6 +267,13 @@ fixture-tested for direction only; no golden ablation exists while
 upstream windows throttle docs queries. Do not quote 0.915 as
 evidence for the weights.
 
+Change 008 engines live smoke (2026-12-10): Mwmbl anonymous backend
+(`SEARCHSPOOL_ENABLE_MWMBl=1`, no SearXNG configured) one-shot CLI
+search "tokio async runtime" returned relevant results (tokio.rs at
+rank 2) — backend live-verified. Mojeek/Marginalia: no operator keys
+in this environment; parse-tested only (⚠ live unverified). Quota
+note: anonymous Mwmbl allowance is 1,000 req/month/IP — opt-in only.
+
 ## Before/after protocol (for future changes)
 
 1. Record `git rev`, build flags, machine, backend, date.

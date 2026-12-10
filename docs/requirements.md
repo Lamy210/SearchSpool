@@ -87,6 +87,15 @@ Unverified items are never reported as passed.
 | Local FTS fallback | ✅ | total web failure + no stale entry → policy-checked fresh FTS pages, marked `[local-fts-fallback]` | integration: `local_fts_fallback_when_web_backends_dead`; freshness suppresses search stale (`fresh_query_never_serves_stale_search`) | mock-verified |
 | BM25F title weights | ✅ | `bm25(pages_fts, 0.0, 2.0, 1.0)` in `search_pages` | unit: `fts_title_match_outranks_body_match` | fixture-only direction check; corpus sweep pending |
 
+## Search Engines (change 008, 2026-12-10)
+
+| Task | Status | Implementation | Acceptance tests | Measurement |
+|---|---|---|---|---|
+| Mwmbl backend (keyless, opt-in) | ✅ live-verified | `src/backend/mwmbl.rs`, bucket 1/s; registered only on `SEARCHSPOOL_ENABLE_MWMBl=1` or key (1,000 req/mo anonymous quota) | unit parse | live CLI smoke ok (benchmark.md) |
+| Mojeek backend (keyed) | 🟡 parse-verified | `src/backend/mojeek.rs`, env key; Startup ≤1h cache constraint documented | unit parse | ⚠ no key in dev env |
+| Marginalia backend (own-key only) | 🟡 parse-verified | `src/backend/marginalia.rs`, env key; shared `public` key never shipped (CC-BY-NC-SA on free-key data) | unit parse | ⚠ no key in dev env |
+| Brave cache-ToS caveat | ⚠ documented | transient-only storage vs persistent cache — operator responsibility | — | research.md note |
+
 ## Functional requirements (summary)
 
 Web search with ranked/deduped/attributed results ✅ · batch search with

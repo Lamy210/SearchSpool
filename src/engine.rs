@@ -321,6 +321,23 @@ impl Engine {
                 key.clone(),
             )));
         }
+        if cfg.enable_mwmbl || cfg.mwmbl_api_key.is_some() {
+            backends.push(Arc::new(crate::backend::mwmbl::MwmblBackend::new(
+                client.clone(),
+                cfg.mwmbl_api_key.clone(),
+            )));
+        }
+        if let Some(key) = &cfg.mojeek_api_key {
+            backends.push(Arc::new(crate::backend::mojeek::MojeekBackend::new(
+                client.clone(),
+                key.clone(),
+            )));
+        }
+        if let Some(key) = &cfg.marginalia_api_key {
+            backends.push(Arc::new(
+                crate::backend::marginalia::MarginaliaBackend::new(client.clone(), key.clone()),
+            ));
+        }
         if cfg.allow_unofficial_scrape {
             backends.push(Arc::new(crate::backend::ddg::DdgBackend::new(
                 client.clone(),
@@ -378,7 +395,7 @@ impl Engine {
             hash_key(&[
                 CACHE_SCHEMA_VERSION,
                 &names.join(","),
-                "api.search.brave.com,api.tavily.com,api.github.com,crates.io,registry.npmjs.org,hex.pm,pypi.org,api.osv.dev,export.arxiv.org,api.openalex.org,lite.duckduckgo.com,html.duckduckgo.com",
+                "api.search.brave.com,api.tavily.com,api.github.com,crates.io,registry.npmjs.org,hex.pm,pypi.org,api.osv.dev,export.arxiv.org,api.openalex.org,api.mwmbl.org,api.mojeek.com,api2.marginalia-search.com,lite.duckduckgo.com,html.duckduckgo.com",
                 &cfg.backend_timeout_fast_ms.to_string(),
                 &cfg.backend_timeout_deep_ms.to_string(),
                 &cfg.search_overall_fast_ms.to_string(),
@@ -740,6 +757,12 @@ impl Engine {
                     Arc::new(TokenBucket::new(1.0, 1.0)) // crates.io data-access policy: max 1 req/sec
                 } else if name.starts_with("hex-api") {
                     Arc::new(TokenBucket::new(100.0 / 60.0, 20.0)) // unauthenticated: 100/min/IP
+                } else if name.starts_with("mwmbl") {
+                    Arc::new(TokenBucket::new(1.0, 1.0)) // anonymous allowance: 1 req/s
+                } else if name.starts_with("mojeek") {
+                    Arc::new(TokenBucket::new(4.0, 4.0)) // Startup plan: 5 qps ceiling
+                } else if name.starts_with("marginalia") {
+                    Arc::new(TokenBucket::new(2.0, 4.0)) // limits unpublished: stay gentle
                 } else if name.starts_with("arxiv-api") {
                     // arXiv polite use: at most 1 request per 3 seconds.
                     Arc::new(TokenBucket::new(1.0 / 3.0, 1.0))

@@ -1515,7 +1515,6 @@ async fn prf_extra_fanout_only_when_enabled() {
 }
 
 #[tokio::test]
-<<<<<<< HEAD
 async fn prf_off_by_default_no_extra_fanout() {
     // Control for prf_extra_fanout_only_when_enabled: with PRF off the
     // leader must not run the expansion fan-out (no marker; backend
@@ -1648,8 +1647,9 @@ async fn tor_success_path_via_fake_socks5h() {
             .any(|t| t == "atyp=3 example.test:" || t.starts_with("atyp=3 example.test:")),
         "CONNECT must arrive in domain form (no local DNS): {targets:?}"
     );
-||||||| parent of a88a087 (feat(pdf): text-layer PDF extraction via content-stream parser)
-=======
+}
+
+#[tokio::test]
 async fn web_fetch_extracts_pdf_text() {
     let mock = start_mock().await;
     let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
@@ -1659,5 +1659,4 @@ async fn web_fetch_extracts_pdf_text() {
         .await
         .unwrap();
     assert!(out.text.contains("HelloPdfWorld"), "{}", out.text);
->>>>>>> a88a087 (feat(pdf): text-layer PDF extraction via content-stream parser)
 }

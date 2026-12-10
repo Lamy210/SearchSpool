@@ -41,6 +41,12 @@ pub fn source_family(source: &str) -> Option<&'static str> {
         Some("llms")
     } else if s.starts_with("openapi") {
         Some("openapi")
+    } else if s.starts_with("mwmbl") {
+        Some("mwmbl")
+    } else if s.starts_with("mojeek") {
+        Some("mojeek")
+    } else if s.starts_with("marginalia") {
+        Some("marginalia")
     } else if s.starts_with("local-cache") {
         Some("local")
     } else {

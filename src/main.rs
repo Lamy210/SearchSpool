@@ -264,6 +264,10 @@ async fn main() -> anyhow::Result<()> {
             // backend path remains (another reachable instance or a keyed API).
             let healthy_elsewhere = cfg.brave_api_key.is_some()
                 || cfg.tavily_api_key.is_some()
+                || cfg.mojeek_api_key.is_some()
+                || cfg.marginalia_api_key.is_some()
+                || cfg.enable_mwmbl
+                || cfg.mwmbl_api_key.is_some()
                 || checks
                     .iter()
                     .filter(|c| c.name.starts_with("searxng_reachable:"))

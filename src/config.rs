@@ -9,6 +9,13 @@ pub struct Config {
     /// `https://api.github.com`. Included in the provider fingerprint.
     pub github_api_base: Option<String>,
     pub brave_api_key: Option<String>,
+    /// Mwmbl anonymous backend opt-in (quota 1,000 req/month/IP).
+    pub enable_mwmbl: bool,
+    pub mwmbl_api_key: Option<String>,
+    /// Mojeek API key (env only; backend off unless set).
+    pub mojeek_api_key: Option<String>,
+    /// Marginalia API key (env only; operator's own key, off unless set).
+    pub marginalia_api_key: Option<String>,
     /// Unofficial DuckDuckGo HTML scraping. Off by default: ToS-grey and
     /// frequently blocked (202/403/CAPTCHA). Serialized when enabled.
     pub allow_unofficial_scrape: bool,
@@ -56,6 +63,10 @@ impl Default for Config {
             searxng_urls: vec![],
             github_api_base: None,
             brave_api_key: None,
+            enable_mwmbl: false,
+            mwmbl_api_key: None,
+            mojeek_api_key: None,
+            marginalia_api_key: None,
             allow_unofficial_scrape: false,
             disable_category_backends: false,
             cache_dir: default_cache_dir(),
@@ -133,6 +144,19 @@ impl std::fmt::Debug for Config {
                 "tavily_api_key",
                 &self.tavily_api_key.as_ref().map(|_| "<redacted>"),
             )
+            .field(
+                "mwmbl_api_key",
+                &self.mwmbl_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "mojeek_api_key",
+                &self.mojeek_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "marginalia_api_key",
+                &self.marginalia_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("enable_mwmbl", &self.enable_mwmbl)
             .field("allow_unofficial_scrape", &self.allow_unofficial_scrape)
             .field("cache_dir", &self.cache_dir)
             .field("search_ttl_secs", &self.search_ttl_secs)
@@ -176,6 +200,20 @@ impl Config {
                     .ok()
                     .filter(|s| !s.trim().is_empty())
             });
+        // Accept both the all-caps natural spelling and the mixed-case
+        // one (review M3 — env names are case-sensitive).
+        c.enable_mwmbl =
+            env_flag("SEARCHSPOOL_ENABLE_MWMBL") || env_flag("SEARCHSPOOL_ENABLE_MWMBl");
+        c.mwmbl_api_key = std::env::var("SEARCHSPOOL_MWMBL_API_KEY")
+            .ok()
+            .or_else(|| std::env::var("SEARCHSPOOL_MWMBl_API_KEY").ok())
+            .filter(|s| !s.trim().is_empty());
+        c.mojeek_api_key = std::env::var("SEARCHSPOOL_MOJEEK_API_KEY")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        c.marginalia_api_key = std::env::var("SEARCHSPOOL_MARGINALIA_API_KEY")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
         c.tavily_api_key = std::env::var("SEARCHSPOOL_TAVILY_API_KEY")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -225,7 +263,7 @@ impl Config {
     /// instead of silently returning nothing).
     pub fn no_backend_hint(&self) -> String {
         "No search backend configured. Set SEARCHSPOOL_SEARXNG_URL to your own SearXNG instance (with JSON format enabled), \
-         set SEARCHSPOOL_BRAVE_API_KEY for the Brave Search API, or set SEARCHSPOOL_ALLOW_UNOFFICIAL_SCRAPE=1 to enable the \
+         set SEARCHSPOOL_BRAVE_API_KEY for the Brave Search API, set SEARCHSPOOL_MOJEEK_API_KEY / SEARCHSPOOL_MARGINALIA_API_KEY for those APIs, set SEARCHSPOOL_ENABLE_MWMBL=1 for the keyless Mwmbl backend, or set SEARCHSPOOL_ALLOW_UNOFFICIAL_SCRAPE=1 to enable the \
          experimental DuckDuckGo HTML fallback (unofficial, may be blocked). See docs/architecture.md.".to_string()
     }
 }

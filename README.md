@@ -13,8 +13,9 @@ locally (SQLite WAL + FTS5, zstd-compressed).
 - Tools: `web_search`, `batch_search`, `web_fetch`, `cache_stats`
   (tool definitions total ~2.9k chars — deliberately lean)
 - Backends (pluggable, attribution preserved):
-  your own **SearXNG** instance → **Brave** / **Tavily** Search APIs (optional keys) →
-  experimental unofficial DuckDuckGo HTML fallback (**opt-in only**, see below)
+  your own **SearXNG** instance → **Brave** / **Tavily** / **Mojeek** /
+  **Marginalia** Search APIs (optional keys) → **Mwmbl** keyless (opt-in,
+  quota-capped) → experimental unofficial DuckDuckGo HTML fallback (**opt-in only**, see below)
 - Ranking: Reciprocal Rank Fusion + authority/version/language signals +
   SimHash/Jaccard near-dedup + MMR diversification; query router infers
   docs/GitHub/papers/packages intent, `doc_version` pins versioned docs
@@ -80,6 +81,19 @@ pretends one exists:
 
    Tavily wire format is implemented from API docs but not yet verified
    against a live key — treat as experimental until your first call.
+
+   **Mojeek** / **Marginalia** (optional own keys; independent indexes):
+
+   ```sh
+   SEARCHSPOOL_MOJEEK_API_KEY=...
+   SEARCHSPOOL_MARGINALIA_API_KEY=...
+   ```
+
+   **Mwmbl** (keyless, opt-in; anonymous allowance 1,000 req/month/IP):
+
+   ```sh
+   SEARCHSPOOL_ENABLE_MWMBL=1
+   ```
 
 3. **Unofficial DuckDuckGo HTML fallback (experimental, off by default).**
    Scraping DDG's HTML endpoints is ToS-grey and frequently blocked
@@ -203,7 +217,7 @@ random delimiter. Details and honest residual risks: `docs/security.md`,
 
 ## Status
 
-Pre-1.0 (v0.1.0-alpha.1 prep). 110 automated tests pass; offline bench and MCP
+Pre-1.0 (v0.1.0-alpha.1 prep). 114 automated tests pass; offline bench and MCP
 stdio/HTTP smoke tests measured (see `docs/benchmark.md`). Not yet measured:
 live fast-search P95 against a real SearXNG instance, 24 h soak, golden-set
 web nDCG (roadmap P1).

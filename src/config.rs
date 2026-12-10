@@ -9,6 +9,8 @@ pub struct Config {
     /// Unofficial DuckDuckGo HTML scraping. Off by default: ToS-grey and
     /// frequently blocked (202/403/CAPTCHA). Serialized when enabled.
     pub allow_unofficial_scrape: bool,
+    /// Kill-switch: disable category official-API backends in deep mode.
+    pub disable_category_backends: bool,
     pub cache_dir: PathBuf,
     pub search_ttl_secs: i64,
     pub page_ttl_secs: i64,
@@ -51,6 +53,7 @@ impl Default for Config {
             searxng_urls: vec![],
             brave_api_key: None,
             allow_unofficial_scrape: false,
+            disable_category_backends: false,
             cache_dir: default_cache_dir(),
             search_ttl_secs: 3600,
             page_ttl_secs: 7 * 24 * 3600,
@@ -189,6 +192,7 @@ impl Config {
             }
         }
         c.allow_unofficial_scrape = env_flag("SEARCHSPOOL_ALLOW_UNOFFICIAL_SCRAPE");
+        c.disable_category_backends = env_flag("SEARCHSPOOL_DISABLE_CATEGORY_BACKENDS");
         c.allow_private_addrs = env_flag("SEARCHSPOOL_ALLOW_PRIVATE_ADDRS");
         if let Ok(v) = std::env::var("SEARCHSPOOL_RESPECT_ROBOTS") {
             c.respect_robots = !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no");

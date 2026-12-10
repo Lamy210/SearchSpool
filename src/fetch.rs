@@ -504,7 +504,7 @@ impl Fetcher {
 
     /// Raw fetch with all SSRF/redirect/size guards, no robots check.
     pub async fn fetch_raw(&self, raw_url: &str, max_bytes: usize) -> Result<Fetched, String> {
-        self.fetch_inner(raw_url, max_bytes, false, None, None)
+        self.fetch_inner(raw_url, max_bytes, false, None, None, false)
             .await
     }
 
@@ -522,6 +522,7 @@ impl Fetcher {
         enforce_robots: bool,
         deadline_override: Option<std::time::Instant>,
         validators: Option<&FetchValidators>,
+        head_only: bool,
     ) -> Result<Fetched, String> {
         let mut current = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
         let mut prev_scheme = String::new();
@@ -556,14 +557,17 @@ impl Fetcher {
             .await
             .map_err(|_| "fetch queue full (backpressure): retry shortly".to_string())?
             .map_err(|_| "fetch gate closed".to_string())?;
-            let mut req = client
-                .get(current.clone())
-                .timeout(remaining)
-                .header(reqwest::header::USER_AGENT, self.cfg.user_agent.clone())
-                .header(
-                    reqwest::header::ACCEPT,
-                    "text/html,application/xhtml+xml,text/plain,application/json;q=0.9",
-                );
+            let mut req = (if head_only {
+                client.head(current.clone())
+            } else {
+                client.get(current.clone())
+            })
+            .timeout(remaining)
+            .header(reqwest::header::USER_AGENT, self.cfg.user_agent.clone())
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml,text/plain,application/json;q=0.9",
+            );
             if let Some(v) = validators {
                 let hop_matches = v
                     .expected_canonical
@@ -639,10 +643,27 @@ impl Fetcher {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_string();
-            if let Some(len) = resp.content_length() {
-                if len > max_bytes as u64 {
-                    return Err("response too large (declared length over cap)".into());
+            // Declared-length pre-check (skipped for HEAD resolution: a
+            // HEAD response's Content-Length describes the GET body that
+            // we deliberately do not transfer — round-2 HIGH).
+            if !head_only {
+                if let Some(len) = resp.content_length() {
+                    if len > max_bytes as u64 {
+                        return Err("response too large (declared length over cap)".into());
+                    }
                 }
+            }
+            if head_only {
+                return Ok(Fetched::new(
+                    current.to_string(),
+                    Vec::new(),
+                    ctype,
+                    false,
+                    etag,
+                    last_modified,
+                    cache_control,
+                    vary,
+                ));
             }
             let mut body: Vec<u8> = Vec::new();
             let mut resp = resp;
@@ -762,9 +783,15 @@ impl Fetcher {
         // RFC 9309 outcome mapping (see robots_outcome): definitive
         // outcomes are cached with their TTL; unreachable (transport
         // errors) assumes complete disallow for THIS call only, uncached.
-        let res =
-            Box::pin(self.fetch_inner(&robots_url, 512 * 1024, false, Some(robots_deadline), None))
-                .await;
+        let res = Box::pin(self.fetch_inner(
+            &robots_url,
+            512 * 1024,
+            false,
+            Some(robots_deadline),
+            None,
+            false,
+        ))
+        .await;
         let (parsed, ttl) = robots_outcome(&res);
         let allowed = parsed.is_allowed(url.path());
         if let Some(ttl_secs) = ttl {
@@ -809,12 +836,24 @@ impl Fetcher {
     pub async fn fetch_url(&self, raw_url: &str) -> Result<Fetched, String> {
         let url = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
         self.validate_url(&url)?;
-        self.fetch_inner(raw_url, self.cfg.max_page_bytes, true, None, None)
+        self.fetch_inner(raw_url, self.cfg.max_page_bytes, true, None, None, false)
             .await
     }
 
     /// Fetch with conditional validators (ETag / Last-Modified) for cached
     /// revalidation: a 304 returns `Fetched { not_modified: true, .. }`.
+    /// Resolve a URL to its final destination via HEAD through the same
+    /// SSRF-guarded redirect loop (used by golden evaluation; no robots
+    /// enforcement — resolution only, no content is consumed).
+    pub async fn resolve_final_url(&self, raw_url: &str) -> Result<String, String> {
+        let url = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
+        self.validate_url(&url)?;
+        let f = self
+            .fetch_inner(raw_url, 0, false, None, None, true)
+            .await?;
+        Ok(f.final_url)
+    }
+
     pub async fn fetch_url_cond(
         &self,
         raw_url: &str,
@@ -822,8 +861,15 @@ impl Fetcher {
     ) -> Result<Fetched, String> {
         let url = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
         self.validate_url(&url)?;
-        self.fetch_inner(raw_url, self.cfg.max_page_bytes, true, None, validators)
-            .await
+        self.fetch_inner(
+            raw_url,
+            self.cfg.max_page_bytes,
+            true,
+            None,
+            validators,
+            false,
+        )
+        .await
     }
 }
 

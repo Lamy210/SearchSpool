@@ -2,6 +2,10 @@ pub mod brave;
 pub mod crates;
 pub mod ddg;
 pub mod github;
+pub mod hex;
+pub mod npm;
+pub mod osv;
+pub mod pypi;
 pub mod searxng;
 pub mod tavily;
 
@@ -88,11 +92,60 @@ pub fn map_reqwest_err(e: &reqwest::Error) -> BackendError {
     }
 }
 
+/// Parse a Retry-After header value: delta-seconds or IMF-fixdate
+/// (e.g. "Wed, 21 Oct 2015 07:28:00 GMT"). Returns seconds from now.
+pub fn parse_retry_after(v: &str) -> Option<u64> {
+    let t = v.trim();
+    if let Ok(n) = t.parse::<u64>() {
+        return Some(n);
+    }
+    let parts: Vec<&str> = t.split_whitespace().collect();
+    // ["Wed,", "21", "Oct", "2015", "07:28:00", "GMT"]
+    if parts.len() < 5 {
+        return None;
+    }
+    let day: u64 = parts[1].parse().ok()?;
+    let month: u64 = match parts[2] {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[3].parse().ok()?;
+    let time: Vec<u64> = parts[4].split(':').filter_map(|x| x.parse().ok()).collect();
+    if time.len() != 3 {
+        return None;
+    }
+    // days-from-civil (Howard Hinnant's algorithm)
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy as i64;
+    let days = era * 146097 + doe - 719468;
+    let epoch = days * 86400 + (time[0] * 3600 + time[1] * 60 + time[2]) as i64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Some(epoch.saturating_sub(now).max(0) as u64)
+}
+
 pub fn status_error(status: reqwest::StatusCode, retry_after: Option<&str>) -> BackendError {
     use reqwest::StatusCode;
     match status {
         StatusCode::TOO_MANY_REQUESTS => BackendError::RateLimited {
-            retry_after_secs: retry_after.and_then(|v| v.trim().parse().ok()),
+            retry_after_secs: retry_after.and_then(parse_retry_after),
         },
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => BackendError::Blocked,
         StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => BackendError::Timeout,

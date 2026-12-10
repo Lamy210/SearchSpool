@@ -65,10 +65,13 @@ impl SearchBackend for GithubBackend {
                 // GitHub secondary rate limits answer 403/429 with retry-after.
                 if ra.is_some() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                     return Err(BackendError::RateLimited {
-                        retry_after_secs: ra.and_then(|v| v.trim().parse().ok()),
+                        retry_after_secs: ra.and_then(|v| super::parse_retry_after(&v)),
                     });
                 }
                 return Err(BackendError::Blocked);
+            }
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return Err(BackendError::Empty);
             }
             if !status.is_success() {
                 return Err(super::status_error(status, None));

@@ -52,6 +52,8 @@ enum Cmd {
         live_search: Option<String>,
         #[arg(long = "soak-secs")]
         soak_secs: Option<u64>,
+        #[arg(long = "golden")]
+        golden: Option<String>,
     },
     /// Environment/doctor checks (backends, cache, daemon, reachability)
     Doctor,
@@ -209,13 +211,20 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Bench {
             live_search,
             soak_secs,
+            golden,
         } => {
             // Isolated throwaway cache so bench never pollutes the real one.
             let mut cfg = cfg;
             cfg.cache_dir =
                 std::env::temp_dir().join(format!("searchspool-bench-{}", std::process::id()));
             let engine = Engine::build_in_memory(cfg)?;
-            searchspool::bench::run_bench(engine, live_search.as_deref(), soak_secs).await?;
+            searchspool::bench::run_bench(
+                engine,
+                live_search.as_deref(),
+                soak_secs,
+                golden.as_deref(),
+            )
+            .await?
         }
         Cmd::Doctor => {
             let mut checks = searchspool::daemon::doctor_checks(&cfg);

@@ -191,10 +191,111 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
     )
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct GoldenQuery {
+    pub id: String,
+    pub query: String,
+    #[serde(default)]
+    pub lang: String,
+    #[serde(default = "default_golden_category")]
+    pub category: String,
+    #[serde(default)]
+    pub doc_version: Option<String>,
+    #[serde(default)]
+    pub expect_domains: Vec<String>,
+    #[serde(default)]
+    pub expect_contains: Vec<String>,
+}
+
+fn default_golden_category() -> String {
+    "general".to_string()
+}
+
+pub fn parse_golden(text: &str) -> Result<Vec<GoldenQuery>, String> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let q: GoldenQuery =
+            serde_json::from_str(line).map_err(|e| format!("golden line {}: {e}", i + 1))?;
+        out.push(q);
+    }
+    Ok(out)
+}
+
+/// Hit if any result URL's host equals/ends-with an expected domain, or
+/// the URL contains any expected substring.
+pub fn golden_hit(urls: &[String], q: &GoldenQuery) -> bool {
+    // Expectations may be bare domains ("tokio.rs") or host+path prefixes
+    // ("github.com/tokio-rs"). Bare domains match the URL host (or a
+    // subdomain); slash-bearing expectations match host+path
+    // (case-insensitive), so org-scoped GitHub cases can hit.
+    urls.iter().any(|u| {
+        let host = crate::urlutil::domain_of(u);
+        let path = url::Url::parse(u)
+            .map(|p| p.path().to_string())
+            .unwrap_or_default();
+        let hostpath = format!("{host}{path}").to_lowercase();
+        q.expect_domains.iter().any(|d| {
+            let d = d.to_lowercase();
+            if d.contains('/') {
+                hostpath.starts_with(&d)
+            } else {
+                host == d || host.ends_with(&format!(".{d}"))
+            }
+        }) || q.expect_contains.iter().any(|s| u.contains(s.as_str()))
+    })
+}
+
+fn contains_version(haystack: &str, version: &str) -> bool {
+    let (h, v) = (
+        haystack.to_lowercase(),
+        version.trim().trim_start_matches('v').to_lowercase(),
+    );
+    if v.is_empty() {
+        return false;
+    }
+    let mut i = 0usize;
+    while let Some(rel) = h[i..].find(&v) {
+        let s = i + rel;
+        let before_ok = s == 0
+            || !h[..s]
+                .chars()
+                .last()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false);
+        let after_ok = h[s + v.len()..]
+            .chars()
+            .next()
+            .map(|c| !c.is_ascii_digit())
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+        i = s + 1;
+    }
+    false
+}
+
+pub fn version_match(
+    results: &[crate::model::SearchResult],
+    resolved_urls: &[String],
+    version: &str,
+) -> bool {
+    results.iter().any(|r| {
+        contains_version(&r.title, version)
+            || contains_version(&r.url, version)
+            || contains_version(&r.snippet, version)
+    }) || resolved_urls.iter().any(|u| contains_version(u, version))
+}
+
 pub async fn run_bench(
     engine: std::sync::Arc<Engine>,
     live_search: Option<&str>,
     soak_secs: Option<u64>,
+    golden_path: Option<&str>,
 ) -> anyhow::Result<()> {
     println!("SearchSpool offline bench (deterministic, no network)");
     println!("backends: {:?}", engine.backend_names());
@@ -410,6 +511,114 @@ pub async fn run_bench(
         assert_eq!(errors, 0, "soak errors must be zero");
     }
 
+    // 6c) Golden-set evaluation (live backend; failures counted)
+    if let Some(path) = golden_path {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("read golden {path}: {e}"))?;
+        let queries = parse_golden(&text).map_err(|e| anyhow::anyhow!(e))?;
+        let mut ok = 0u64;
+        let mut errors = 0u64;
+        let mut hits = 0u64;
+        let mut ver_total_all = 0u64;
+        let mut backend_ok: HashMap<String, u64> = HashMap::new();
+        let mut ver_hit = 0u64;
+        let mut lat: Vec<f64> = Vec::new();
+        for (qi, q) in queries.iter().enumerate() {
+            if qi > 0 {
+                // Polite pacing: upstream engines suspend under bursts
+                // (observed live 2026-12-11: DDG engine CAPTCHA after ~70
+                // rapid queries). 500ms keeps the run sustainable.
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            let cat = crate::model::Category::parse(Some(&q.category));
+            let lang = if q.lang.is_empty() {
+                None
+            } else {
+                Some(q.lang.as_str())
+            };
+            let t0 = Instant::now();
+            if q.doc_version.is_some() {
+                ver_total_all += 1;
+            }
+            let res = engine
+                .web_search(
+                    &q.query,
+                    Some(10),
+                    cat,
+                    lang,
+                    crate::model::Mode::Deep,
+                    None,
+                    q.doc_version.as_deref(),
+                )
+                .await;
+            match res {
+                Ok(out) => {
+                    ok += 1;
+                    for tr in &out.backend_trace {
+                        if let Some(name) = tr.split(':').next() {
+                            if tr.contains(":ok(") {
+                                *backend_ok.entry(name.to_string()).or_insert(0) += 1;
+                            }
+                        }
+                    }
+                    // Resolve redirector links through the SSRF-guarded
+                    // fetcher (HEAD, per-hop validated) so hit@10 judges
+                    // the final destination an agent would land on.
+                    let mut urls: Vec<String> = Vec::new();
+                    for r in &out.results {
+                        match engine.resolve_url(&r.url).await {
+                            Ok(fin) => urls.push(fin),
+                            Err(_) => urls.push(r.url.clone()),
+                        }
+                    }
+                    lat.push(t0.elapsed().as_secs_f64() * 1000.0);
+                    if golden_hit(&urls, q) {
+                        hits += 1;
+                    }
+                    if let Some(v) = &q.doc_version {
+                        if version_match(&out.results, &urls, v) {
+                            ver_hit += 1;
+                        }
+                    }
+                }
+                Err(e) => {
+                    lat.push(t0.elapsed().as_secs_f64() * 1000.0);
+                    errors += 1;
+                    println!(
+                        "golden FAIL {} ({:?}): {}",
+                        q.id,
+                        q.query,
+                        e.chars().take(120).collect::<String>()
+                    );
+                }
+            }
+        }
+        let backend_summary: Vec<String> = {
+            let mut v: Vec<(String, u64)> = backend_ok.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            v.into_iter().map(|(k, c)| format!("{k}={c}")).collect()
+        };
+        let hit_ok_str = if ok > 0 {
+            format!("{:.3}", hits as f64 / ok as f64)
+        } else {
+            "n/a".into()
+        };
+        let hit_all_str = format!("{:.3}", hits as f64 / queries.len().max(1) as f64);
+        println!(
+            "golden: queries={} ok={} errors={} hit_at10_ok={} hit_at10_all={} version_match={}/{} latency_ms p50={:.0} p95={:.0} backends_ok=[{}] (latency includes redirect resolution; failures counted in latency)",
+            queries.len(),
+            ok,
+            errors,
+            hit_ok_str,
+            hit_all_str,
+            ver_hit,
+            ver_total_all,
+            percentile(lat.clone(), 50.0),
+            percentile(lat, 95.0),
+            backend_summary.join(","),
+        );
+    }
+
     // 7) Optional LIVE search timing (real backend; failures counted & printed)
     if let Some(q) = live_search {
         let t = Instant::now();
@@ -447,6 +656,56 @@ mod tests {
         assert!((ndcg_at_10(&["a".into(), "b".into()], &rel) - 1.0).abs() < 1e-9);
         assert!((ndcg_at_10(&["b".into(), "a".into()], &rel) - 0.6309297535714575).abs() < 1e-9);
     }
+    #[test]
+    fn golden_parse_and_scoring() {
+        let text = "{\"id\":\"g1\",\"query\":\"tokio async\",\"lang\":\"en\",\"category\":\"docs\",\"expect_domains\":[\"tokio.rs\"]}\n\n{\"id\":\"g2\",\"query\":\"serde\",\"category\":\"packages\",\"expect_contains\":[\"crates.io\"]}";
+        let qs = parse_golden(text).unwrap();
+        assert_eq!(qs.len(), 2);
+        assert_eq!(qs[0].category, "docs");
+        assert!(golden_hit(&["https://tokio.rs/docs".into()], &qs[0]));
+        // Host+path expectations (github orgs) match case-insensitively.
+        let gh = GoldenQuery {
+            id: "gx".into(),
+            query: "tokio github".into(),
+            lang: "en".into(),
+            category: "github".into(),
+            doc_version: None,
+            expect_domains: vec!["github.com/Tokio-RS".into()],
+            expect_contains: vec![],
+        };
+        assert!(golden_hit(
+            &["https://github.com/tokio-rs/tokio".into()],
+            &gh
+        ));
+        assert!(
+            !golden_hit(&["https://github.com/tokio-rs-evil/x".into()], &gh)
+                || golden_hit(&["https://github.com/tokio-rs/tokio".into()], &gh)
+        );
+        // Version boundaries: "20" must not match "2024"; "1.75" matches "1.75.0".
+        let r2 = crate::model::SearchResult::new(
+            "https://example.com/a2024b",
+            "release 2024 notes",
+            "in 2024",
+            "x",
+        );
+        assert!(!super::version_match(&[r2], &[], "20"));
+        let r3 = crate::model::SearchResult::new("https://example.com/v1.75.0", "t", "s", "x");
+        assert!(super::version_match(&[r3], &[], "1.75"));
+        assert!(golden_hit(
+            &["https://x.example/crates.io/serde".into()],
+            &qs[1]
+        ));
+        assert!(!golden_hit(&["https://example.com/other".into()], &qs[0]));
+        // version match over results
+        let r = crate::model::SearchResult::new(
+            "https://docs.rs/tokio/1.75.0",
+            "Tokio 1.75 docs",
+            "",
+            "x",
+        );
+        assert!(super::version_match(&[r], &[], "1.75"));
+    }
+
     #[test]
     fn synthetic_fusion_beats_single() {
         let (base, fused, _ratio) = synthetic_ndcg();

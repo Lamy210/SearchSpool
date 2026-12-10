@@ -156,3 +156,25 @@ errors), dependency vulns (`cargo audit`, pinned lockfile), supply
 chain (no floating `@latest`, SHA256SUMS, CI-built releases), HTTP
 rebinding against the daemon itself (Host/Origin/token), privacy
 (queries leave the machine unless backend is self-hosted).
+
+
+## Package registry APIs (verified 2026-12-10, PR-B basis)
+
+Live-verified against official docs/endpoints: npm registry search
+(`GET /-/v1/search`, size≤250, no auth, no published UA policy — we send
+an identifying UA anyway; 429 backoff); Hex (`GET /api/packages` returns
+a top-level array embedding full release histories — cap body, parse
+name/html_url/meta.description only; **User-Agent required** (400
+without); unauthenticated 100/min/IP, ETag supported); PyPI has **no
+public search API** — official JSON API is exact-name lookup only, so
+our PyPI backend resolves the first query token as a package name;
+pub.dev has **no official search API** (`/api/packages?q=` ignores `q`;
+undocumented `/api/search` returns names only, ≤100 results) — deferred
+per ADR-0012; OSV (`POST /v1/query`) is exact package(+version,
+ecosystem-required-when-named) lookup, not search — ecosystem strings
+are case-sensitive canonicals (`PyPI`, `crates.io`, `npm`, `Hex`), so
+our backend only fires with an explicit ecosystem hint token and
+otherwise returns Empty without a network call; crates.io `per_page`
+max 100 (we request ≤50) with a 1 req/sec data-access policy (token
+bucket 1/s); GitHub repo search unauthenticated 10/min search bucket +
+60/hr primary, User-Agent required.

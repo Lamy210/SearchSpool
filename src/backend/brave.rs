@@ -67,7 +67,7 @@ impl SearchBackend for BraveBackend {
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let ra = retry_after_header(&resp);
                 return Err(BackendError::RateLimited {
-                    retry_after_secs: ra.and_then(|v| v.trim().parse().ok()),
+                    retry_after_secs: ra.and_then(|v| super::parse_retry_after(&v)),
                 });
             }
             if !status.is_success() {

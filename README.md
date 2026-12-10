@@ -90,6 +90,11 @@ pretends one exists:
    SEARCHSPOOL_ALLOW_UNOFFICIAL_SCRAPE=1
    ```
 
+Deep `packages` searches also query official registries directly
+(crates.io, npm, Hex, PyPI exact lookup, OSV vulnerability lookup when
+an ecosystem is named) — no key required for those. (pub.dev has no
+official search API and is intentionally not scraped.)
+
 With no backend configured, tools return a clear setup error instead of
 silent empty results.
 

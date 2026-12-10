@@ -18,9 +18,11 @@ pub struct Config {
     pub marginalia_api_key: Option<String>,
     /// Tor SOCKS5H proxy URL (opt-in, default off). Only
     /// `socks5h://127.0.0.1:<port>` (loopback IP literal) is accepted —
-    /// `socks5://` would resolve DNS locally and leak. When set, ALL
-    /// fetches go through the external tor daemon and fail closed
-    /// (never direct). See ADR-0015.
+    /// `socks5://` would resolve DNS locally and leak. When set, all
+    /// SSRF-guarded fetcher fetches (web_fetch, robots, docs discovery)
+    /// go through the external tor daemon and fail closed (never
+    /// direct). Search-backend API calls are NOT routed through Tor.
+    /// See ADR-0015.
     pub tor_socks5h: Option<String>,
     /// Unofficial DuckDuckGo HTML scraping. Off by default: ToS-grey and
     /// frequently blocked (202/403/CAPTCHA). Serialized when enabled.

@@ -1426,3 +1426,51 @@ async fn tor_invalid_config_refuses_all_fetches() {
         .unwrap_err();
     assert!(err.contains("tor proxy misconfigured"), "{err}");
 }
+
+#[tokio::test]
+async fn tor_fresh_cache_serves_without_local_dns() {
+    // Blocker regression: fresh-cache revalidation in Tor mode must not
+    // resolve locally (would leak + fail for .onion/unresolvable hosts).
+    // Host ".invalid" never resolves; dead SOCKS port; robots off.
+    let cfg = Config {
+        tor_socks5h: Some("socks5h://127.0.0.1:59991".into()),
+        respect_robots: false,
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let url = "https://torpage.invalid/page";
+    let canon = searchspool::urlutil::fetch_key(url);
+    let fp = searchspool::cache::policy_fingerprint(&engine.cfg);
+    engine.cache().put_page_full(&searchspool::cache::PagePut {
+        url,
+        canonical: &canon,
+        title: "TorCached",
+        text: "TORCACHEDBODY tokio async text here",
+        raw: b"seed",
+        ttl_secs: 3600,
+        etag: None,
+        last_modified: None,
+        provider: "web_fetch",
+        policy_fp: &fp,
+        vary: None,
+        must_revalidate: false,
+    });
+    let out = engine.web_fetch(url, None, Some(1000), None).await.unwrap();
+    assert!(out.from_cache, "{}", out.text);
+    assert!(out.text.contains("TORCACHEDBODY"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn tor_mode_refuses_literal_private() {
+    let cfg = Config {
+        tor_socks5h: Some("socks5h://127.0.0.1:59991".into()),
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let err = engine
+        .web_fetch("http://127.0.0.1:8899/page", None, Some(1000), None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("non-public"), "{err}");
+}

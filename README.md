@@ -120,7 +120,8 @@ SEARCHSPOOL_TOR_SOCKS5H=socks5h://127.0.0.1:9050
 ```
 
 Only `socks5h://` loopback addresses are accepted (`socks5://` would leak
-DNS locally and is refused). When unset, behaviour is unchanged. Onion
+DNS locally and is refused). When unset, behaviour is unchanged. Scope: Tor governs fetcher fetches (web_fetch, robots, docs
+discovery); search-backend API calls stay direct. Onion
 access is user-initiated `web_fetch` of specific URLs; there is no
 automated onion crawling/search backend (onion search services'
 terms prohibit scraping without permission).
@@ -230,7 +231,7 @@ random delimiter. Details and honest residual risks: `docs/security.md`,
 
 ## Status
 
-Pre-1.0 (v0.1.0-alpha.1 prep). 126 automated tests pass; offline bench and MCP
+Pre-1.0 (v0.1.0-alpha.1 prep). 128 automated tests pass; offline bench and MCP
 stdio/HTTP smoke tests measured (see `docs/benchmark.md`). Not yet measured:
 live fast-search P95 against a real SearXNG instance, 24 h soak, golden-set
 web nDCG (roadmap P1).

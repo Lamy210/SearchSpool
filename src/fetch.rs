@@ -1037,8 +1037,21 @@ impl Fetcher {
         url: &Url,
         deadline: std::time::Instant,
     ) -> Result<(), String> {
+        // Tor fail-closed + no-local-DNS (ADR-0015, review blocker):
+        // invalid Tor config refuses before anything; enabled Tor skips
+        // local resolution entirely (literal validation + robots only) —
+        // resolving here would leak the hostname/.onion label locally
+        // and make fresh .onion cache hits unservable.
+        if matches!(self.tor, TorState::Invalid) {
+            return Err(
+                "tor proxy misconfigured (SEARCHSPOOL_TOR_SOCKS5H must be socks5h://127.0.0.1:<port>)"
+                    .into(),
+            );
+        }
         self.validate_url(url)?;
-        let _ = self.resolve_and_pin(url, deadline).await?;
+        if !self.tor_enabled() {
+            let _ = self.resolve_and_pin(url, deadline).await?;
+        }
         match self.robots_decision(url, deadline).await {
             RobotsDecision::Allowed => {}
             RobotsDecision::Disallowed => {

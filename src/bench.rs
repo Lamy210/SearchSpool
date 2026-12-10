@@ -24,6 +24,14 @@ fn fixture_html(title: &str, topic: &str, filler_paras: usize) -> String {
     )
 }
 
+fn rate_str(num: u64, den: u64) -> String {
+    if den == 0 {
+        "n/a".to_string()
+    } else {
+        format!("{:.3}", num as f64 / den as f64)
+    }
+}
+
 fn percentile(mut v: Vec<f64>, p: f64) -> f64 {
     if v.is_empty() {
         return 0.0;
@@ -522,6 +530,16 @@ pub async fn run_bench(
         let mut ok = 0u64;
         let mut errors = 0u64;
         let mut hits = 0u64;
+        // Per-category aggregates (failures counted in every denominator).
+        #[derive(Default)]
+        struct CatAgg {
+            total: u64,
+            ok: u64,
+            hits: u64,
+            ver_total: u64,
+            ver_hit: u64,
+        }
+        let mut by_cat: HashMap<String, CatAgg> = HashMap::new();
         let mut ver_total_all = 0u64;
         let mut backend_ok: HashMap<String, u64> = HashMap::new();
         let mut ver_hit = 0u64;
@@ -534,6 +552,13 @@ pub async fn run_bench(
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
             let cat = crate::model::Category::parse(Some(&q.category));
+            {
+                let a = by_cat.entry(cat.as_str().to_string()).or_default();
+                a.total += 1;
+                if q.doc_version.is_some() {
+                    a.ver_total += 1;
+                }
+            }
             let lang = if q.lang.is_empty() {
                 None
             } else {
@@ -557,6 +582,7 @@ pub async fn run_bench(
             match res {
                 Ok(out) => {
                     ok += 1;
+                    by_cat.entry(cat.as_str().to_string()).or_default().ok += 1;
                     for tr in &out.backend_trace {
                         if let Some(name) = tr.split(':').next() {
                             if tr.contains(":ok(") {
@@ -575,12 +601,15 @@ pub async fn run_bench(
                         }
                     }
                     lat.push(t0.elapsed().as_secs_f64() * 1000.0);
-                    if golden_hit(&urls, q) {
+                    let is_hit = golden_hit(&urls, q);
+                    if is_hit {
                         hits += 1;
+                        by_cat.entry(cat.as_str().to_string()).or_default().hits += 1;
                     }
                     if let Some(v) = &q.doc_version {
                         if version_match(&out.results, &urls, v) {
                             ver_hit += 1;
+                            by_cat.entry(cat.as_str().to_string()).or_default().ver_hit += 1;
                         }
                     }
                 }
@@ -620,6 +649,24 @@ pub async fn run_bench(
             percentile(lat, 95.0),
             backend_summary.join(","),
         );
+        // Per-category breakdown with the same denominators as the
+        // headline numbers: ok/total, hit/ok, hit/total, versioned
+        // hits/all versioned queries in the category.
+        let mut cats: Vec<(String, CatAgg)> = by_cat.into_iter().collect();
+        cats.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, a) in &cats {
+            println!(
+                "golden_by_category {}: total={} ok={} ok_rate={} hit_at10_ok={} hit_at10_all={} version_match={}/{}",
+                name,
+                a.total,
+                a.ok,
+                rate_str(a.ok, a.total),
+                rate_str(a.hits, a.ok),
+                rate_str(a.hits, a.total),
+                a.ver_hit,
+                a.ver_total,
+            );
+        }
     }
 
     // 6d) Concurrent distinct-query load (30-agent shape; live backend)
@@ -725,6 +772,36 @@ pub async fn run_bench(
             hits.len(),
             fts_ms,
         );
+        // FTS-vs-naive profile: FTS5 trigram index lookup vs decompressing
+        // and scanning every cached page. Same query terms, same corpus;
+        // naive hits are counted, NOT ranked (no BM25 equivalent).
+        {
+            let t0 = Instant::now();
+            let mut naive_hits = 0u64;
+            for canon in big.cache().all_canonicals() {
+                if let Some(p) = big.cache().get_page(&canon) {
+                    let hay = p.text.to_ascii_lowercase();
+                    if hay.contains("tokio") && hay.contains("async") && hay.contains("benchmark") {
+                        naive_hits += 1;
+                    }
+                }
+            }
+            let naive_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let speedup = if fts_ms > 0.0 {
+                format!("{:.1}x", naive_ms / fts_ms)
+            } else {
+                "inf".to_string()
+            };
+            println!(
+                "fts_profile: pages={} fts_p50_ms={:.3} naive_scan_ms={:.3} speedup={} fts_hits={} naive_hits={} (naive = decompress+substring scan of every page, unranked)",
+                s.pages,
+                fts_ms,
+                naive_ms,
+                speedup,
+                hits.len(),
+                naive_hits,
+            );
+        }
         drop(big);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -837,6 +914,13 @@ pub async fn run_bench(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rate_str_denominators() {
+        assert_eq!(rate_str(0, 0), "n/a");
+        assert_eq!(rate_str(5, 5), "1.000");
+        assert_eq!(rate_str(1, 4), "0.250");
+        assert_eq!(rate_str(0, 10), "0.000");
+    }
     #[test]
     fn ndcg_perfect_and_zero() {
         let rel: HashMap<String, i64> = HashMap::from([("a".to_string(), 3), ("b".to_string(), 0)]);

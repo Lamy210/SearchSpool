@@ -78,6 +78,9 @@ this table) lands in the same PR, the tag does not.
 ## Status
 
 Workflow execution on a real tag is **unverified** until the first
-`v*` tag is pushed (SBOM generation verified locally:
+`v*` tag is pushed (per instruction, no alpha tag has been pushed yet;
+both-binary smoke verified locally 2026-12-11: stdio initialize+
+tools/list and serve-http /healthz + /mcp initialize on the release
+http build, version 0.1.0-alpha.1 both surfaces. SBOM generation verified locally:
 `cargo cyclonedx --format json --target all --spec-version 1.5`
 produces 313 components for this workspace with `--all-features` (http stack included), dev-deps excluded; verified locally 2026-12-11).

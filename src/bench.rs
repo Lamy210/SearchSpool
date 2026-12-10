@@ -239,6 +239,34 @@ pub fn golden_hit_one(url: &str, q: &GoldenQuery) -> bool {
     golden_hit(std::slice::from_ref(&url.to_string()), q)
 }
 
+/// Source-family label for a golden hit's credited result (change 014):
+/// the fused `source` string's leading token mapped through
+/// `rank::source_family` (so `github-api+…` credits `github`, and
+/// `ddg-lite` credits `ddg`); unknown sources fall back to their raw
+/// leading token, and an empty source credits `unknown`.
+pub fn hit_family(source: &str) -> String {
+    let lead = source.split('+').next().unwrap_or("").trim();
+    if lead.is_empty() {
+        return "unknown".to_string();
+    }
+    crate::rank::source_family(lead)
+        .map(|f| f.to_string())
+        .unwrap_or_else(|| lead.to_string())
+}
+
+/// Family attribution for one golden query (change 014): the family of
+/// the FIRST matching result (resolved `urls` aligned with `results`),
+/// or None when no result matches. Pure — unit-testable without a live
+/// backend.
+pub fn family_attribution(
+    results: &[crate::model::SearchResult],
+    urls: &[String],
+    q: &GoldenQuery,
+) -> Option<String> {
+    let idx = urls.iter().position(|u| golden_hit_one(u, q))?;
+    results.get(idx).map(|r| hit_family(&r.source))
+}
+
 pub fn golden_hit(urls: &[String], q: &GoldenQuery) -> bool {
     // Expectations may be bare domains ("tokio.rs") or host+path prefixes
     // ("github.com/tokio-rs"). Bare domains match the URL host (or a
@@ -627,14 +655,10 @@ pub async fn run_bench(
                     if is_hit {
                         hits += 1;
                         by_cat.entry(cat.as_str().to_string()).or_default().hits += 1;
-                        // Family attribution: first matching result's
-                        // leading source token (change 014).
-                        if let Some(idx) = urls.iter().position(|u| golden_hit_one(u, q)) {
-                            if let Some(r) = out.results.get(idx) {
-                                let fam =
-                                    r.source.split('+').next().unwrap_or("unknown").to_string();
-                                *family_hits.entry(fam).or_insert(0) += 1;
-                            }
+                        // Family attribution (change 014): first
+                        // matching result credited, by source family.
+                        if let Some(fam) = family_attribution(&out.results, &urls, q) {
+                            *family_hits.entry(fam).or_insert(0) += 1;
                         }
                     }
                     if let Some(v) = &q.doc_version {
@@ -693,7 +717,7 @@ pub async fn run_bench(
             v.into_iter().map(|(k, c)| format!("{k}={c}")).collect()
         };
         println!(
-            "golden_family_hits: [{}] (first matching result's leading source token per hit query)",
+            "golden family_hits=[{}] (first matching result's source family per hit query; unknown sources fall back to their leading token)",
             family_summary.join(",")
         );
         // Per-category breakdown with the same denominators as the
@@ -1163,6 +1187,49 @@ mod tests {
         assert_eq!(rate_str(5, 5), "1.000");
         assert_eq!(rate_str(1, 4), "0.250");
         assert_eq!(rate_str(0, 10), "0.000");
+    }
+    #[test]
+    fn family_attribution_first_match_by_family() {
+        // Change 014: first matching result credited, named by source
+        // FAMILY (007 mapping), not its raw leading token.
+        let q = GoldenQuery {
+            id: "gx".into(),
+            query: "tokio".into(),
+            lang: "en".into(),
+            category: "github".into(),
+            doc_version: None,
+            expect_domains: vec!["github.com/tokio-rs".into(), "tokio.rs".into()],
+            expect_contains: vec![],
+        };
+        let r = crate::model::SearchResult::new;
+        let results = vec![
+            r("https://example.com/x", "t", "s", "ddg-lite"),
+            r(
+                "https://github.com/tokio-rs/tokio",
+                "t",
+                "s",
+                "github-api+searxng",
+            ),
+            r("https://tokio.rs/", "t", "s", "searxng"),
+        ];
+        let urls: Vec<String> = results.iter().map(|x| x.url.clone()).collect();
+        // Both github (idx 1) and tokio.rs (idx 2) match; first wins and
+        // "github-api+…" credits family "github", not "github-api".
+        assert_eq!(
+            family_attribution(&results, &urls, &q).as_deref(),
+            Some("github")
+        );
+        // Family mapping / fallbacks for the credited label itself.
+        assert_eq!(hit_family("ddg-lite"), "ddg");
+        assert_eq!(hit_family("llms-txt"), "llms");
+        assert_eq!(hit_family("mystery-src+searxng"), "mystery-src");
+        assert_eq!(hit_family(""), "unknown");
+        // No matching result -> nothing credited.
+        let miss = GoldenQuery {
+            expect_domains: vec!["absent.example".into()],
+            ..q.clone()
+        };
+        assert_eq!(family_attribution(&results, &urls, &miss), None);
     }
     #[test]
     fn ndcg_perfect_and_zero() {

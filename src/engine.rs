@@ -84,18 +84,29 @@ impl TokenBucket {
     pub fn rate_per_sec(&self) -> f64 {
         f64::from_bits(self.rate_bits.load(std::sync::atomic::Ordering::Relaxed))
     }
+    /// Atomic read-modify-write on the rate bits via CAS loop
+    /// (MSRV-safe; `fetch_update` is deprecated-renamed on newer
+    /// toolchains, CI clippy caught it).
+    fn update_rate(&self, f: impl Fn(f64) -> f64) {
+        use std::sync::atomic::Ordering;
+        let mut cur = self.rate_bits.load(Ordering::Relaxed);
+        loop {
+            let next = f(f64::from_bits(cur)).to_bits();
+            match self.rate_bits.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
     /// Halve the refill rate on an upstream 429 (adaptive backoff).
-    /// `fetch_update` makes the halving atomic under concurrency.
     pub fn on_rate_limited(&self) {
         let (lo, hi) = (self.min_rate, self.cap_rate);
-        let _ = self.rate_bits.fetch_update(
-            std::sync::atomic::Ordering::Relaxed,
-            std::sync::atomic::Ordering::Relaxed,
-            |cur| {
-                let next = (f64::from_bits(cur) / 2.0).clamp(lo, hi);
-                Some(next.to_bits())
-            },
-        );
+        self.update_rate(|r| (r / 2.0).clamp(lo, hi));
         self.success_streak
             .store(0, std::sync::atomic::Ordering::Relaxed);
     }
@@ -109,11 +120,7 @@ impl TokenBucket {
             self.success_streak
                 .store(0, std::sync::atomic::Ordering::Relaxed);
             let hi = self.cap_rate;
-            let _ = self.rate_bits.fetch_update(
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-                |cur| Some((f64::from_bits(cur) * 1.1).min(hi).to_bits()),
-            );
+            self.update_rate(|r| (r * 1.1).min(hi));
         }
     }
     async fn acquire(&self, deadline: Instant) -> bool {

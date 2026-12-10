@@ -40,10 +40,10 @@ breathing room (our token buckets were fixed-rate).
   `packages`) before the query fails. Deep mode already fans out to
   them in parallel and returns partial results from any success.
 - **Stale-if-error**:
-  - Search: on total fan-out failure, an expired entry under the SAME
-    cache key (which includes policy fingerprint + provider
-    fingerprint) is served, marked `[stale-if-error: cached Ns ago]`,
-    within the token budget.
+  - Search: on total fan-out failure, an expired entry (at most 7 days
+    old) under the SAME cache key (which includes policy fingerprint +
+    provider fingerprint) is served, marked
+    `[stale-if-error: cached Ns ago]`, within the token budget.
   - Fetch: on transient upstream errors only (timeout/transport/5xx/
     robots-unreachable), an expired copy stamped with the SAME policy
     fingerprint is served and marked, at most 7 days old. 4xx, explicit

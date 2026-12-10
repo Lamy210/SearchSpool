@@ -4,7 +4,7 @@
 
 web_fetch rejects PDFs today ("unsupported content type"), yet PDFs
 are a primary vehicle for papers/specs/docs this tool targets.
-Text-layer PDFs extract cleanly without new heavyweight deps.
+Text-layer PDFs with standard encodings extract best-effort without new heavyweight deps (CID-font garbage is rejected by a replacement-char guard; encrypted PDFs refused).
 
 ## What changes
 

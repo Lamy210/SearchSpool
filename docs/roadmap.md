@@ -38,4 +38,4 @@ Detail and evidence mapping: `docs/requirements.md`.
 - 🟡 Japanese: trigram FTS + CJK bigrams + ja fixture ✅; Lindera pre-tokenisation ❌ (dictionary size gate, ADR-0003); ja golden-set extraction F1 ❌
 - 🟡 Daemon/distribution: Streamable HTTP daemon ✅; Unix-socket daemon ❌; OpenCode config+CLI documented ✅; release workflow (tags → binaries+SHA256SUMS) ✅ file, ⚠ unexecuted until first tag; musl/static targets ❌
 - ✅ Profiling decision: fat LTO + target-cpu=native measured (3 runs A/B) — binary −7%, speed within noise → not adopted; PGO not attempted (no hot profile); revisit with live soak profile
-- ❌ Tantivy (only if measured gains justify), MinHash/LSH corpus dedup, PDF extraction (after HTML fuzzing), datamarking opt-in, sigstore/SLSA signing
+- ❌ Tantivy (only if measured gains justify), MinHash/LSH corpus dedup, PDF text extraction ✅ (change 015; OCR ❌), datamarking opt-in, sigstore/SLSA signing

@@ -2036,11 +2036,32 @@ impl Engine {
                         .map_err(|_| crate::singleflight::LEADER_CANCELLED.to_string())?
                         .map_err(|e| format!("extraction task failed: {e}"))?;
                         (ex.title, ex.text)
-                    } else if fetched.content_type.contains("application/pdf") {
-                        (
-                            final_url.clone(),
-                            extract::extract_pdf_text(&fetched.body),
+                    } else if fetched
+                        .content_type
+                        .to_ascii_lowercase()
+                        .contains("application/pdf")
+                    {
+                        // Same isolation as HTML extraction: bounded
+                        // semaphore + spawn_blocking + timeout, so a
+                        // pathological PDF cannot pin a tokio worker
+                        // (review H2).
+                        let pdf_owned = fetched.body.clone();
+                        let permit = tokio::time::timeout(queue_timeout, extract_sem.clone().acquire_owned())
+                            .await
+                            .map_err(|_| "extraction queue full (backpressure)".to_string())?
+                            .map_err(|_| "extraction gate closed".to_string())?;
+                        let ptitle = final_url.clone();
+                        let ptext = tokio::time::timeout(
+                            extract_timeout,
+                            tokio::task::spawn_blocking(move || {
+                                let _permit = permit;
+                                extract::extract_pdf_text(&pdf_owned)
+                            }),
                         )
+                        .await
+                        .map_err(|_| crate::singleflight::LEADER_CANCELLED.to_string())?
+                        .map_err(|e| format!("extraction task failed: {e}"))?;
+                        (ptitle, ptext)
                     } else {
                         (
                             final_url.clone(),
@@ -2048,7 +2069,11 @@ impl Engine {
                         )
                     };
                     if text.trim().is_empty() {
-                        if fetched.content_type.contains("application/pdf") {
+                        if fetched
+                            .content_type
+                            .to_ascii_lowercase()
+                            .contains("application/pdf")
+                        {
                             return Err("PDF yielded no readable text (scanned/image PDF?). SearchSpool does not OCR.".into());
                         }
                         return Err("page yielded no readable text (script-heavy/SPA page?). SearchSpool does not render JavaScript.".into());

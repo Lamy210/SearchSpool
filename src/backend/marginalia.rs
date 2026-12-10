@@ -72,14 +72,8 @@ impl SearchBackend for MarginaliaBackend {
                 });
             }
             if !status.is_success() {
-                // Marginalia signals shared-quota exhaustion with 503 on
-                // the public key; for own keys treat 503 as rate limiting
-                // so the adaptive bucket halves instead of breaker trips.
-                if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-                    return Err(BackendError::RateLimited {
-                        retry_after_secs: None,
-                    });
-                }
+                // status_error maps 503 -> RateLimited (Marginalia's
+                // quota signal), which halves the adaptive bucket.
                 return Err(super::status_error(status, None));
             }
             let bytes = super::read_capped(resp, 1_000_000).await?;
@@ -91,7 +85,12 @@ impl SearchBackend for MarginaliaBackend {
                 .filter(|h| !h.url.is_empty())
                 .map(|h| {
                     let snippet: String = h.description.chars().take(300).collect();
-                    SearchResult::new(h.url, h.title, snippet, "marginalia")
+                    SearchResult::new(
+                        h.url.chars().take(2000).collect::<String>(),
+                        h.title.chars().take(500).collect::<String>(),
+                        snippet,
+                        "marginalia",
+                    )
                 })
                 .collect();
             out.truncate(count.max(1));

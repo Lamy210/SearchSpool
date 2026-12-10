@@ -19,8 +19,11 @@ struct MwmblHit {
 
 /// Mwmbl v2 search (independent volunteer index). Anonymous quota is
 /// 1,000 req/month/IP at 1 req/s — the engine only registers this
-/// backend when the operator opts in (`SEARCHSPOOL_ENABLE_MWMBl=1` or
+/// backend when the operator opts in (`SEARCHSPOOL_ENABLE_MWMBL=1` or
 /// a key is configured); the token bucket caps at 1 req/s regardless.
+/// ⚠ Result caching/redistribution terms are not yet verified against
+/// the full Mwmbl terms — results persist in the local cache like all
+/// backends; operators should check https://developer.mwmbl.org/terms/.
 pub struct MwmblBackend {
     client: reqwest::Client,
     api_key: Option<String>,
@@ -76,7 +79,12 @@ impl SearchBackend for MwmblBackend {
                 .filter(|h| !h.url.is_empty())
                 .map(|h| {
                     let snippet: String = h.content.chars().take(300).collect();
-                    SearchResult::new(h.url, h.title, snippet, "mwmbl")
+                    SearchResult::new(
+                        h.url.chars().take(2000).collect::<String>(),
+                        h.title.chars().take(500).collect::<String>(),
+                        snippet,
+                        "mwmbl",
+                    )
                 })
                 .collect();
             out.truncate(count.max(1));

@@ -268,7 +268,7 @@ upstream windows throttle docs queries. Do not quote 0.915 as
 evidence for the weights.
 
 Change 008 engines live smoke (2026-12-10): Mwmbl anonymous backend
-(`SEARCHSPOOL_ENABLE_MWMBl=1`, no SearXNG configured) one-shot CLI
+(`SEARCHSPOOL_ENABLE_MWMBL=1`, no SearXNG configured) one-shot CLI
 search "tokio async runtime" returned relevant results (tokio.rs at
 rank 2) — backend live-verified. Mojeek/Marginalia: no operator keys
 in this environment; parse-tested only (⚠ live unverified). Quota

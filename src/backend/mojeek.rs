@@ -26,8 +26,9 @@ struct MojeekHit {
 
 /// Mojeek official API (keyed, independent index; off unless
 /// `SEARCHSPOOL_MOJEEK_API_KEY` is set). Startup-plan terms cap result
-/// caching at 1 hour — the default search TTL is exactly 3600s;
-/// operators on Startup must not raise it (see docs/research.md).
+/// caching at 1 hour: the engine hard-caps search-cache TTL at 3600s
+/// for entries containing Mojeek hits and never stale-serves them
+/// (review H1). Business-plan storage rights would relax this.
 /// The key travels in the query string (upstream requirement); it
 /// never appears in backend names, traces, or error messages (errors
 /// go through the closed generic mapping).
@@ -91,8 +92,16 @@ impl SearchBackend for MojeekBackend {
                 .filter(|h| !h.url.is_empty())
                 .map(|h| {
                     let snippet: String = h.desc.chars().take(300).collect();
-                    let mut r = SearchResult::new(h.url, h.title, snippet, "mojeek");
-                    r.published = h.date.filter(|d| !d.is_empty());
+                    let mut r = SearchResult::new(
+                        h.url.chars().take(2000).collect::<String>(),
+                        h.title.chars().take(500).collect::<String>(),
+                        snippet,
+                        "mojeek",
+                    );
+                    r.published = h
+                        .date
+                        .filter(|d| !d.is_empty())
+                        .map(|d| d.chars().take(64).collect::<String>());
                     r
                 })
                 .collect();

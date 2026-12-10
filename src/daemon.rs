@@ -625,6 +625,27 @@ pub fn doctor_checks(cfg: &Config) -> Vec<DoctorCheck> {
         }
         None => out.push(mk("tavily", "warn", "no API key (optional)".into())),
     }
+    // Change-008 engines (values hidden).
+    for (name, key, hint) in [
+        ("mojeek", &cfg.mojeek_api_key, "SEARCHSPOOL_MOJEEK_API_KEY"),
+        (
+            "marginalia",
+            &cfg.marginalia_api_key,
+            "SEARCHSPOOL_MARGINALIA_API_KEY",
+        ),
+        ("mwmbl", &cfg.mwmbl_api_key, "SEARCHSPOOL_ENABLE_MWMBL=1"),
+    ] {
+        match key {
+            Some(_) => {
+                any_backend = true;
+                out.push(mk(name, "pass", "configured (value hidden)".into()));
+            }
+            None => out.push(mk(name, "warn", format!("not configured ({hint})"))),
+        }
+    }
+    if cfg.enable_mwmbl && cfg.mwmbl_api_key.is_none() {
+        any_backend = true;
+    }
     if cfg.allow_unofficial_scrape {
         any_backend = true;
         out.push(mk(

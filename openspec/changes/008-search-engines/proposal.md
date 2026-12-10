@@ -10,8 +10,8 @@ paid mandatory APIs. Research: docs/research.md (2026-12-10 update).
 ## What changes
 
 - Mwmbl v2 backend: anonymous JSON API, registered ONLY when
-  `SEARCHSPOOL_ENABLE_MWMBl=1` (anonymous quota is 1,000 req/month/IP —
-  operators opt in knowingly); optional `SEARCHSPOOL_MWMBl_API_KEY`.
+  `SEARCHSPOOL_ENABLE_MWMBL=1` (anonymous quota is 1,000 req/month/IP —
+  operators opt in knowingly); optional `SEARCHSPOOL_MWMBL_API_KEY`.
   Bucket 1/s burst 1.
 - Mojeek backend: keyed (`SEARCHSPOOL_MOJEEK_API_KEY`), off unless set.
   Startup-plan caching restriction (≤1h) documented; default search

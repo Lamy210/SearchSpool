@@ -1284,3 +1284,48 @@ async fn fresh_query_never_serves_stale_search() {
         .unwrap_err();
     assert!(!err.contains("OldTokio"), "{err}");
 }
+
+#[tokio::test]
+async fn mojeek_sourced_entries_never_serve_stale() {
+    // Review H1 (PR #12): Mojeek Startup terms cap result caching at
+    // 1h — entries containing Mojeek hits must not stale-serve.
+    let cfg = Config {
+        searxng_urls: vec!["http://127.0.0.1:59992".into()],
+        backend_timeout_fast_ms: 300,
+        search_overall_fast_ms: 1500,
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let key = engine.cache_key(
+        "mojeek stale guard",
+        "",
+        Category::General,
+        8,
+        Mode::Fast,
+        None,
+    );
+    engine.cache().put_search(
+        &key,
+        &[searchspool::model::SearchResult::new(
+            "https://example.com/mjk",
+            "MojeekHit",
+            "snippet",
+            "mojeek",
+        )],
+        -3600,
+    );
+    let err = engine
+        .web_search(
+            "mojeek stale guard",
+            Some(8),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(!err.contains("MojeekHit"), "{err}");
+}

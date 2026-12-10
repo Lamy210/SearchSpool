@@ -2,6 +2,7 @@ use crate::model::SearchResult;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -69,12 +70,20 @@ pub struct CacheStats {
     pub live_bytes: i64,
     pub wal_bytes: i64,
     pub expired_searches: i64,
+    pub search_l1_hits: u64,
+    pub search_l2_hits: u64,
+    pub page_l1_hits: u64,
+    pub page_l2_hits: u64,
 }
 
 pub struct SearchCache {
     db: Mutex<Connection>,
     db_path: Option<PathBuf>,
     puts_since_evict_check: std::sync::atomic::AtomicU64,
+    search_l1_hits: std::sync::atomic::AtomicU64,
+    search_l2_hits: std::sync::atomic::AtomicU64,
+    page_l1_hits: std::sync::atomic::AtomicU64,
+    page_l2_hits: std::sync::atomic::AtomicU64,
     // L1 values carry the DB expiry epoch secs: an L1 hit must never
     // outlive its DB row TTL (builder TTL is only an eviction horizon).
     l1_search: moka::sync::Cache<String, (std::sync::Arc<Vec<SearchResult>>, i64)>,
@@ -185,6 +194,10 @@ impl SearchCache {
             db: Mutex::new(conn),
             db_path: Some(path.clone()),
             puts_since_evict_check: std::sync::atomic::AtomicU64::new(0),
+            search_l1_hits: std::sync::atomic::AtomicU64::new(0),
+            search_l2_hits: std::sync::atomic::AtomicU64::new(0),
+            page_l1_hits: std::sync::atomic::AtomicU64::new(0),
+            page_l2_hits: std::sync::atomic::AtomicU64::new(0),
             // Weighed by approximate KiB so L1 is memory-bounded, not just
             // entry-bounded (512 huge pages must not mean 512 MB).
             l1_search: moka::sync::Cache::builder()
@@ -224,6 +237,10 @@ impl SearchCache {
             db: Mutex::new(conn),
             db_path: None,
             puts_since_evict_check: std::sync::atomic::AtomicU64::new(0),
+            search_l1_hits: std::sync::atomic::AtomicU64::new(0),
+            search_l2_hits: std::sync::atomic::AtomicU64::new(0),
+            page_l1_hits: std::sync::atomic::AtomicU64::new(0),
+            page_l2_hits: std::sync::atomic::AtomicU64::new(0),
             l1_search: moka::sync::Cache::builder()
                 .max_capacity(16 * 1024)
                 .weigher(
@@ -250,6 +267,7 @@ impl SearchCache {
     pub fn get_search(&self, key: &str) -> Option<std::sync::Arc<Vec<SearchResult>>> {
         if let Some((v, exp)) = self.l1_search.get(key) {
             if exp > now_secs() {
+                self.search_l1_hits.fetch_add(1, Ordering::Relaxed);
                 return Some(v);
             }
             self.l1_search.invalidate(key);
@@ -266,6 +284,7 @@ impl SearchCache {
         };
         let raw = zstd_decompress(&blob).ok()?;
         let v: Vec<SearchResult> = serde_json::from_slice(&raw).ok()?;
+        self.search_l2_hits.fetch_add(1, Ordering::Relaxed);
         let arc = std::sync::Arc::new(v);
         self.l1_search
             .insert(key.to_string(), (arc.clone(), expires_at));
@@ -361,11 +380,13 @@ impl SearchCache {
     pub fn get_page(&self, canonical: &str) -> Option<std::sync::Arc<CachedPage>> {
         if let Some((v, exp)) = self.l1_page.get(canonical) {
             if exp > now_secs() {
+                self.page_l1_hits.fetch_add(1, Ordering::Relaxed);
                 return Some(v);
             }
             self.l1_page.invalidate(canonical);
         }
         let page = self.query_page_row(canonical, true)?;
+        self.page_l2_hits.fetch_add(1, Ordering::Relaxed);
         self.l1_page
             .insert(canonical.to_string(), (page.clone(), page.expires_at));
         Some(page)
@@ -378,9 +399,11 @@ impl SearchCache {
         // validators for revalidation) — avoids SQLite+zstd per fetch
         // when the page is already memory-resident (P1 L1 utilisation).
         if let Some((v, _)) = self.l1_page.get(canonical) {
+            self.page_l1_hits.fetch_add(1, Ordering::Relaxed);
             return Some(v);
         }
         let page = self.query_page_row(canonical, false)?;
+        self.page_l2_hits.fetch_add(1, Ordering::Relaxed);
         self.l1_page
             .insert(canonical.to_string(), (page.clone(), page.expires_at));
         Some(page)
@@ -768,6 +791,10 @@ impl SearchCache {
             live_bytes,
             wal_bytes,
             expired_searches: expired,
+            search_l1_hits: self.search_l1_hits.load(Ordering::Relaxed),
+            search_l2_hits: self.search_l2_hits.load(Ordering::Relaxed),
+            page_l1_hits: self.page_l1_hits.load(Ordering::Relaxed),
+            page_l2_hits: self.page_l2_hits.load(Ordering::Relaxed),
         }
     }
 

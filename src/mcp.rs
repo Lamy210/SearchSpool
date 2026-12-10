@@ -220,15 +220,43 @@ impl SearchSpoolServer {
     #[tool(description = "Local cache stats: cached pages/searches, DB size.")]
     pub async fn cache_stats(&self) -> Result<CallToolResult, McpError> {
         let s = self.engine.stats();
+        let m = self.engine.metrics_snapshot();
+        let l1_total = s.search_l1_hits + s.page_l1_hits;
+        let l2_total = s.search_l2_hits + s.page_l2_hits;
+        let backends: Vec<String> = m
+            .backends
+            .iter()
+            .map(|b| format!("{}:ok{} fail{} p95={:.0}ms", b.name, b.ok, b.fail, b.p95_ms))
+            .collect();
         ok_result(format!(
-            "pages={} searches={} db_bytes={} live_bytes={} wal_bytes={} expired_searches={} backends={}",
+            "pages={} searches={} db_bytes={} live_bytes={} wal_bytes={} expired_searches={} backends={}\nmetrics: searches={} search_hits={} fetches={} fetch_hits={} rate_limited={} pool={}/{} rss={:?} flight_leaders={} flight_followers={} promotions={} fetch_flight_leaders={} tokens_search={} tokens_fetch={}/{} cache_l1={}/{} cache_l2={}/{}; backends: {}",
             s.pages,
             s.searches,
             s.db_bytes,
             s.live_bytes,
             s.wal_bytes,
             s.expired_searches,
-            self.engine.backend_names().join(",")
+            self.engine.backend_names().join(","),
+            m.engine.searches,
+            m.engine.search_cache_hits,
+            m.engine.fetches,
+            m.engine.fetch_cache_hits,
+            m.engine.rate_limited,
+            m.http_pool.hits,
+            m.http_pool.misses,
+            m.rss_bytes,
+            m.search_flight.leaders,
+            m.search_flight.followers,
+            m.search_flight.promotions,
+            m.fetch_flight.leaders,
+            m.engine.tokens_search_out,
+            m.engine.tokens_fetch_out,
+            m.engine.tokens_fetch_total,
+            l1_total,
+            l1_total + l2_total,
+            l2_total,
+            l1_total + l2_total,
+            backends.join("; ")
         ))
     }
 }

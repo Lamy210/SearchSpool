@@ -366,6 +366,8 @@ pub struct Fetcher {
     /// connections per pinned origin while preserving SSRF pinning (the
     /// resolver pin is per-client via `resolve(host, addr)`).
     clients: Mutex<HashMap<(String, SocketAddr), reqwest::Client>>,
+    pool_hits: std::sync::atomic::AtomicU64,
+    pool_misses: std::sync::atomic::AtomicU64,
     /// In-flight robots.txt fetches coalesced per origin (singleflight).
     robots_flight: RobotsFlightMap,
     /// Bounds ALL raw fetches (pages + robots) through this fetcher.
@@ -373,12 +375,23 @@ pub struct Fetcher {
 }
 
 impl Fetcher {
+    pub fn pool_stats(&self) -> crate::metrics::PoolMetrics {
+        use std::sync::atomic::Ordering::Relaxed;
+        crate::metrics::PoolMetrics {
+            size: self.clients.lock().unwrap().len(),
+            hits: self.pool_hits.load(Relaxed),
+            misses: self.pool_misses.load(Relaxed),
+        }
+    }
+
     pub fn new(cfg: Config) -> Self {
         Self {
             sem: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
             cfg,
             robots_cache: Mutex::new(HashMap::new()),
             clients: Mutex::new(HashMap::new()),
+            pool_hits: std::sync::atomic::AtomicU64::new(0),
+            pool_misses: std::sync::atomic::AtomicU64::new(0),
             robots_flight: std::sync::Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -465,9 +478,13 @@ impl Fetcher {
         {
             let pool = self.clients.lock().unwrap();
             if let Some(c) = pool.get(&key) {
+                self.pool_hits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Ok(c.clone());
             }
         }
+        self.pool_misses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(self.cfg.fetch_timeout_secs))
             .connect_timeout(Duration::from_secs(5))
@@ -478,11 +495,11 @@ impl Fetcher {
             .build()
             .map_err(|_| "http client build failed".to_string())?;
         let mut pool = self.clients.lock().unwrap();
-        if pool.len() >= 64 {
+        if pool.len() >= 64 && !pool.contains_key(&key) {
             pool.clear();
         }
-        pool.insert(key, client.clone());
-        Ok(client)
+        // entry API: a concurrent builder's client wins; discard ours.
+        Ok(pool.entry(key).or_insert(client).clone())
     }
 
     /// Raw fetch with all SSRF/redirect/size guards, no robots check.

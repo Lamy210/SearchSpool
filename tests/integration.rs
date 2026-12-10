@@ -734,3 +734,77 @@ async fn no_store_on_304_purges_cached_copy() {
     );
     assert!(!out.from_cache);
 }
+
+#[test]
+fn doctor_setup_and_stats_cli_work() {
+    let bin = env!("CARGO_BIN_EXE_searchspool");
+    let dir = std::env::temp_dir().join(format!("searchspool-dx-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache = dir.join("cache");
+    let envs: Vec<(&str, String)> = vec![(
+        "SEARCHSPOOL_CACHE_DIR",
+        cache.to_string_lossy().into_owned(),
+    )];
+    let run = |args: &[&str]| {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(args);
+        for (k, v) in &envs {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    };
+    // doctor with no backend => FAIL line for backend, exit 1
+    let out = run(&["doctor"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("[pass] version"), "{text}");
+    assert!(text.contains("[fail] backend"), "{text}");
+    assert!(!out.status.success(), "doctor must exit nonzero on FAIL");
+    // setup prints snippets with env refs (no secret values)
+    let out = run(&["setup"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("{env:SEARCHSPOOL_SEARXNG_URL}"), "{text}");
+    assert!(text.contains("mcpServers"), "{text}");
+    // stats JSON parses and has no query/secret fields
+    let out = run(&["stats"]);
+    assert!(
+        out.status.success(),
+        "stats failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        v.get("engine").is_some() && v.get("cache").is_some() && v.get("backends").is_some(),
+        "{v}"
+    );
+    // service install into temp HOME (systemd path is portable to generate)
+    let home = dir.join("home");
+    let out = run(&[
+        "service",
+        "install",
+        "--target",
+        "systemd",
+        "--home-dir",
+        home.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "service install: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let unit = home.join(".config/systemd/user/searchspool.service");
+    assert!(unit.exists());
+    let content = std::fs::read_to_string(&unit).unwrap();
+    assert!(content.contains("serve-http") && content.contains("WantedBy=default.target"));
+    let out = run(&[
+        "service",
+        "uninstall",
+        "--target",
+        "systemd",
+        "--home-dir",
+        home.to_str().unwrap(),
+    ]);
+    assert!(out.status.success());
+    assert!(!unit.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

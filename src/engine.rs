@@ -17,6 +17,8 @@ pub struct BackendStat {
     pub ema_ms: f64,
     pub ok: u64,
     pub fail: u64,
+    /// Recent latency samples (ms), capped at 256 (oldest dropped).
+    pub samples: Vec<f64>,
 }
 
 impl Default for BackendStat {
@@ -25,6 +27,7 @@ impl Default for BackendStat {
             ema_ms: 1000.0,
             ok: 0,
             fail: 0,
+            samples: Vec::new(),
         }
     }
 }
@@ -101,6 +104,7 @@ pub struct Engine {
     /// Per-key backend traces written by leaders, read by ALL callers
     /// (followers included) after singleflight coalescing (LOW-1).
     traces: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+    metrics: crate::metrics::EngineMetrics,
     /// Hash of the configured backend set: separates provider results in
     /// the search cache when configuration changes (provider fingerprint).
     backend_fingerprint: String,
@@ -232,6 +236,7 @@ impl Engine {
             backend_gates,
             backend_stats: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             traces: std::sync::Mutex::new(std::collections::HashMap::new()),
+            metrics: crate::metrics::EngineMetrics::default(),
             rate_buckets: std::sync::Mutex::new(std::collections::HashMap::new()),
             extract_sem: Arc::new(tokio::sync::Semaphore::new(2)),
             backend_fingerprint,
@@ -316,6 +321,40 @@ impl Engine {
             s.fail += 1;
         }
         s.ema_ms = s.ema_ms * 0.7 + elapsed_ms * 0.3;
+        if s.samples.len() >= 256 {
+            s.samples.remove(0);
+        }
+        s.samples.push(elapsed_ms);
+    }
+
+    /// Per-backend metrics with failure rate and latency percentiles.
+    pub fn backend_metrics(&self) -> Vec<crate::metrics::BackendMetrics> {
+        let map = self.backend_stats.lock().unwrap();
+        let mut out: Vec<crate::metrics::BackendMetrics> = map
+            .iter()
+            .map(|(name, s)| {
+                let mut sorted = s.samples.clone();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let tot = s.ok + s.fail;
+                crate::metrics::BackendMetrics {
+                    name: name.clone(),
+                    ok: s.ok,
+                    fail: s.fail,
+                    failure_rate: if tot == 0 {
+                        0.0
+                    } else {
+                        s.fail as f64 / tot as f64
+                    },
+                    ema_ms: s.ema_ms,
+                    samples: s.samples.len(),
+                    p50_ms: crate::metrics::percentile(&sorted, 50.0),
+                    p95_ms: crate::metrics::percentile(&sorted, 95.0),
+                    p99_ms: crate::metrics::percentile(&sorted, 99.0),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
     }
 
     fn stat_snapshot(&self, name: &str) -> BackendStat {
@@ -418,6 +457,9 @@ impl Engine {
         {
             let bucket = self.bucket_for(&name, b.serialized());
             if !bucket.acquire(call_deadline).await {
+                self.metrics
+                    .rate_limited
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.record_stat(&name, false, call_started.elapsed().as_secs_f64() * 1000.0);
                 return (
                     name,
@@ -444,6 +486,9 @@ impl Engine {
                     _ => {
                         // Record the actual wait (congestion signal), not 0ms.
                         let waited = gate_started.elapsed().as_secs_f64() * 1000.0;
+                        self.metrics
+                            .rate_limited
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         self.record_stat(&name, false, waited);
                         return (
                             name,
@@ -697,12 +742,19 @@ impl Engine {
             .unwrap_or(self.cfg.default_search_tokens)
             .clamp(200, 8000);
         let key = self.cache_key(query, lang, category, count, mode, doc_version);
+        use std::sync::atomic::Ordering::Relaxed;
+        self.metrics.searches.fetch_add(1, Relaxed);
 
         if let Some(cached) = self.cache.get_search(&key) {
             let results: Vec<SearchResult> = cached.iter().take(count).cloned().collect();
             let text = format_results(&results, budget);
+            let tok = extract::estimate_tokens(&text);
+            self.metrics.search_cache_hits.fetch_add(1, Relaxed);
+            self.metrics
+                .tokens_search_out
+                .fetch_add(tok as u64, Relaxed);
             return Ok(SearchOutput {
-                tokens_est: extract::estimate_tokens(&text),
+                tokens_est: tok,
                 text,
                 results,
                 cache_hit: true,
@@ -806,7 +858,13 @@ impl Engine {
         let results: Vec<SearchResult> = ranked.iter().take(count).cloned().collect();
         let text = format_results(&results, budget);
         Ok(SearchOutput {
-            tokens_est: extract::estimate_tokens(&text),
+            tokens_est: {
+                let tok = extract::estimate_tokens(&text);
+                self.metrics
+                    .tokens_search_out
+                    .fetch_add(tok as u64, Relaxed);
+                tok
+            },
             text,
             results,
             cache_hit: false,
@@ -938,6 +996,9 @@ impl Engine {
                 self.cfg.max_url_chars
             ));
         }
+        self.metrics
+            .fetches
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let fetch_canon = crate::urlutil::fetch_key(url);
         let now = crate::cache::now_secs();
         // ONE overall fetch deadline for the whole operation, cache lookup
@@ -1235,8 +1296,20 @@ impl Engine {
             );
             out = assemble("", &source_disp, 0);
         }
+        let tok_out = extract::estimate_tokens(&out) as u64;
+        self.metrics
+            .tokens_fetch_out
+            .fetch_add(tok_out, std::sync::atomic::Ordering::Relaxed);
+        self.metrics
+            .tokens_fetch_total
+            .fetch_add(total as u64, std::sync::atomic::Ordering::Relaxed);
+        if from_cache {
+            self.metrics
+                .fetch_cache_hits
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(FetchOutput {
-            tokens_est: extract::estimate_tokens(&out),
+            tokens_est: tok_out as usize,
             text: out,
             from_cache,
             total_tokens_est: total,
@@ -1245,6 +1318,43 @@ impl Engine {
 
     pub fn stats(&self) -> CacheStats {
         self.cache.stats()
+    }
+
+    /// Full observability snapshot (counts/durations/sizes only — no queries,
+    /// URLs, or secrets are ever recorded).
+    /// Cheap health view for GET /healthz: atomics + backend kinds only.
+    /// Never touches the DB lock, never spawns processes, never emits
+    /// backend URLs or query data.
+    pub fn health_snapshot(&self) -> crate::metrics::HealthSnapshot {
+        use std::sync::atomic::Ordering::Relaxed;
+        crate::metrics::HealthSnapshot {
+            status: "ok",
+            version: env!("CARGO_PKG_VERSION"),
+            backends_kind: self
+                .backend_names()
+                .iter()
+                .map(|n| n.split(':').next().unwrap_or("unknown").to_string())
+                .collect(),
+            searches: self.metrics.searches.load(Relaxed),
+            search_cache_hits: self.metrics.search_cache_hits.load(Relaxed),
+            fetches: self.metrics.fetches.load(Relaxed),
+            fetch_cache_hits: self.metrics.fetch_cache_hits.load(Relaxed),
+            rate_limited: self.metrics.rate_limited.load(Relaxed),
+        }
+    }
+
+    pub fn metrics_snapshot(&self) -> crate::metrics::MetricsSnapshot {
+        crate::metrics::MetricsSnapshot {
+            engine: self.metrics.snapshot(),
+            search_flight: self.flight.stats(),
+            fetch_flight: self.fetch_flight.stats(),
+            backends: self.backend_metrics(),
+            cache: self.cache.stats(),
+            http_pool: self.fetcher.pool_stats(),
+            rss_bytes: crate::metrics::current_rss_bytes(),
+            policy_namespace: self.policy_fp.chars().take(8).collect(),
+            backend_fingerprint_short: self.backend_fingerprint.chars().take(8).collect(),
+        }
     }
 
     pub fn prune(&self) {

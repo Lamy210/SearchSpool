@@ -17,8 +17,10 @@ searchspool daemon start --addr 127.0.0.1:8765
 # clients use http://127.0.0.1:8765/mcp
 ```
 
-The server speaks MCP revision `2025-06-18` and reports
-`serverInfo.name=searchspool`. Backends are host-side env only.
+The server echoes the requested MCP revision across `2024-11-05`–`2025-11-25`
+(verified) and reports `serverInfo.name=searchspool`. A `2026-07-28` request is
+answered with `2025-11-25`: this is normal downward negotiation, not an error.
+Backends are host-side env only.
 
 ## Tool surface
 
@@ -50,20 +52,23 @@ forwarded to SearXNG/Brave.
         "command": ["/absolute/path/to/searchspool"],
         "environment": {
           "SEARCHSPOOL_SEARXNG_URL": "{env:SEARCHSPOOL_SEARXNG_URL}"
-        },
-        "protocol": "legacy" // server speaks 2025-06-18; skip the 2026-07-28 probe
+        }
       }
     }
   }
 }
 ```
 
-`protocol: "legacy"` is optional but avoids a short-lived probe process.
-`searchspool setup` prints the same snippet; `opencode mcp add searchspool --
-searchspool` registers it too. Keep any existing general search MCP configured
-and use SearchSpool for `web_search`/`web_fetch` first; disable the old server
-only after `opencode mcp list` shows `searchspool connected` and a real search
-succeeds. This preserves a fallback if a backend is down.
+The `command` above uses an absolute path. `searchspool setup` prints the same
+server/env structure but uses `["searchspool"]` (PATH lookup) and omits
+`protocol`; `opencode mcp add searchspool -- searchspool` also registers the
+PATH form. Do **not** add `protocol: "legacy"`: downward negotiation already
+works, and forcing legacy excludes the connection from OpenCode's 2026-07-28
+shared/pool path (local `pool` defaults to false, but `pool: true` and future
+revision support would be affected). Keep any existing general search MCP
+configured and use SearchSpool for `web_search`/`web_fetch` first; disable the
+old server only after `opencode mcp list` shows `searchspool connected` and a
+real search succeeds. This preserves a fallback if a backend is down.
 
 ## Measurements (macOS ARM64, release, loopback SearXNG fixture)
 
@@ -99,8 +104,9 @@ Failure behaviour (same harness):
   not WAN search latency. [UNKNOWN] live SearXNG/Brave latency from this
   revision.
 - MCP OpenCode end-to-end was not re-run here; a real OpenCode v2.3.2 daemon
-  connection was recorded earlier in `docs/benchmark.md`. [UNKNOWN] whether
-  the latest OpenCode build negotiates the 2026-07-28 revision with rmcp
-  3.13 (set `legacy` to avoid the question).
+  connection was recorded earlier in `docs/benchmark.md`. The initialize
+  revision matrix (echo through 2025-11-25, 2026-07-28 → 2025-11-25) was
+  verified against the release binary. [UNKNOWN] current OpenCode `pool: true`
+  shared-connection behaviour on this build.
 - stdio gives each client its own process/cache; use the HTTP daemon for a
   shared cache and singleflight domain.

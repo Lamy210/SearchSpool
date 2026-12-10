@@ -9,7 +9,7 @@ Both distortions are fixture-demonstrated (unit tests); corpus-level validation 
 
 ## What changes
 
-- `rrf_fuse_weighted`: per-list weights by dominant source + category
+- `rrf_fuse_weighted`: per-hit weights by hit source + category
   (official APIs boosted inside their category, local-cache demoted),
   and diminishing returns (0.5^n per repeated same-family contribution
   to the same hit, floor 0.25) — per-hit, since planner lists are

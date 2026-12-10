@@ -297,6 +297,7 @@ mod tests {
     fn defaults_are_safe() {
         let c = Config::default();
         assert!(!c.allow_unofficial_scrape);
+        assert!(!c.prf_enabled);
         assert!(!c.allow_private_addrs);
         assert!(c.searxng_urls.is_empty());
         assert!(c.brave_api_key.is_none());

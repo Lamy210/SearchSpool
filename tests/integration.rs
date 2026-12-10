@@ -1507,3 +1507,29 @@ async fn prf_extra_fanout_only_when_enabled() {
         out.backend_trace
     );
 }
+
+#[tokio::test]
+async fn prf_off_by_default_no_extra_fanout() {
+    // Control for prf_extra_fanout_only_when_enabled: with PRF off the
+    // leader must not run the expansion fan-out (no marker; backend
+    // hit count equals the planner subquery count only).
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let out = engine
+        .web_search(
+            "tokio async",
+            Some(5),
+            Category::Docs,
+            None,
+            Mode::Deep,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !out.backend_trace.iter().any(|t| t.starts_with("prf:")),
+        "PRF must be off by default: {:?}",
+        out.backend_trace
+    );
+}

@@ -1565,8 +1565,7 @@ async fn spawn_fake_socks() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>
                     return;
                 }
                 let atyp = req[3];
-                let target_host: String;
-                if atyp == 3 {
+                let target_host: String = if atyp == 3 {
                     let mut lenb = [0u8; 1];
                     if sock.read_exact(&mut lenb).await.is_err() {
                         return;
@@ -1575,16 +1574,16 @@ async fn spawn_fake_socks() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>
                     if sock.read_exact(&mut name).await.is_err() {
                         return;
                     }
-                    target_host = String::from_utf8_lossy(&name).into_owned();
+                    String::from_utf8_lossy(&name).into_owned()
                 } else if atyp == 1 {
                     let mut ip = [0u8; 4];
                     if sock.read_exact(&mut ip).await.is_err() {
                         return;
                     }
-                    target_host = format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
+                    format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3])
                 } else {
                     return;
-                }
+                };
                 let mut portb = [0u8; 2];
                 if sock.read_exact(&mut portb).await.is_err() {
                     return;

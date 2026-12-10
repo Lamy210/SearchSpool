@@ -783,7 +783,11 @@ impl Fetcher {
                 // and served as untrusted data like any other text type.
                 || ctype.contains("text/yaml")
                 || ctype.contains("application/yaml")
-                || ctype.contains("application/x-yaml");
+                || ctype.contains("application/x-yaml")
+                // XML text (sitemaps for docs discovery, Atom/RSS):
+                // still size-capped and served as untrusted data.
+                || ctype.contains("application/xml")
+                || ctype.contains("text/xml");
             if !ok_text && !ctype.is_empty() {
                 return Err(format!(
                     "unsupported content type: {}",

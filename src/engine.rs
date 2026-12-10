@@ -229,6 +229,7 @@ pub struct Engine {
     pypi_backend: Option<Arc<dyn SearchBackend>>,
     osv_backend: Option<Arc<dyn SearchBackend>>,
     llmstxt_backend: Option<Arc<dyn SearchBackend>>,
+    pkgdocs_backend: Option<Arc<dyn SearchBackend>>,
     openapi_backend: Option<Arc<dyn SearchBackend>>,
     arxiv_backend: Option<Arc<dyn SearchBackend>>,
     openalex_backend: Option<Arc<dyn SearchBackend>>,
@@ -373,6 +374,9 @@ impl Engine {
         let llmstxt_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
             crate::backend::llmstxt::LlmsTxtBackend::new(fetcher.clone()),
         ));
+        let pkgdocs_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
+            crate::backend::pkgdocs::PkgDocsBackend::new(client.clone()),
+        ));
         let openapi_backend: Option<Arc<dyn SearchBackend>> = Some(Arc::new(
             crate::backend::openapi::OpenApiBackend::new(fetcher.clone()),
         ));
@@ -431,6 +435,7 @@ impl Engine {
             pypi_backend,
             osv_backend,
             llmstxt_backend,
+            pkgdocs_backend,
             openapi_backend,
             arxiv_backend,
             openalex_backend,
@@ -773,6 +778,9 @@ impl Engine {
                     Arc::new(TokenBucket::new(1.0, 1.0)) // crates.io data-access policy: max 1 req/sec
                 } else if name.starts_with("hex-api") {
                     Arc::new(TokenBucket::new(100.0 / 60.0, 20.0)) // unauthenticated: 100/min/IP
+                } else if name.starts_with("pkg-docs") {
+                    // Up to 4 registry metadata calls per search.
+                    Arc::new(TokenBucket::new(1.0, 2.0))
                 } else if name.starts_with("mwmbl") {
                     Arc::new(TokenBucket::new(1.0, 1.0)) // anonymous allowance: 1 req/s
                 } else if name.starts_with("mojeek") {
@@ -953,6 +961,7 @@ impl Engine {
                 &self.hex_backend,
                 &self.pypi_backend,
                 &self.osv_backend,
+                &self.pkgdocs_backend,
             ]
             .into_iter()
             .flatten()

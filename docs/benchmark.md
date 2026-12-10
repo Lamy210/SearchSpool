@@ -274,6 +274,12 @@ rank 2) — backend live-verified. Mojeek/Marginalia: no operator keys
 in this environment; parse-tested only (⚠ live unverified). Quota
 note: anonymous Mwmbl allowance is 1,000 req/month/IP — opt-in only.
 
+Change 009 pkg-docs live smoke (2026-12-10): deep packages search
+"serde crates docs" resolved https://docs.rs/serde (plus repository)
+from crates.io metadata into the fused results. "tokio crates
+documentation" resolved the GitHub repository; its docs.rs link fell
+below the top-12 cut in that run (recorded as-is).
+
 ## Before/after protocol (for future changes)
 
 1. Record `git rev`, build flags, machine, backend, date.

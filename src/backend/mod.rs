@@ -12,6 +12,7 @@ pub mod npm;
 pub mod openalex;
 pub mod openapi;
 pub mod osv;
+pub mod pkgdocs;
 pub mod pypi;
 pub mod searxng;
 pub mod tavily;

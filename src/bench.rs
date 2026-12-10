@@ -542,6 +542,7 @@ pub async fn run_bench(
         }
         let mut by_cat: HashMap<String, CatAgg> = HashMap::new();
         let mut stale_total = 0u64;
+        let mut uniq_domains_sum = 0u64;
         let mut ver_total_all = 0u64;
         let mut backend_ok: HashMap<String, u64> = HashMap::new();
         let mut ver_hit = 0u64;
@@ -610,6 +611,11 @@ pub async fn run_bench(
                         }
                     }
                     lat.push(t0.elapsed().as_secs_f64() * 1000.0);
+                    uniq_domains_sum += urls
+                        .iter()
+                        .map(|u| crate::urlutil::domain_of(u))
+                        .collect::<std::collections::HashSet<_>>()
+                        .len() as u64;
                     let is_hit = golden_hit(&urls, q);
                     if is_hit {
                         hits += 1;
@@ -646,13 +652,19 @@ pub async fn run_bench(
         };
         let hit_all_str = format!("{:.3}", hits as f64 / queries.len().max(1) as f64);
         println!(
-            "golden: queries={} ok={} errors={} stale_served={} hit_at10_ok={} hit_at10_all={} version_match={}/{} latency_ms p50={:.0} p95={:.0} backends_ok=[{}] (latency includes redirect resolution; failures counted in latency; stale-if-error serves counted separately, still in ok denominators)",
+            "golden: queries={} ok={} errors={} stale_served={} hit_at10_ok={} hit_at10_all={} official_at10_all={} uniq_domains_mean={:.2} version_match={}/{} latency_ms p50={:.0} p95={:.0} backends_ok=[{}] (latency includes redirect resolution; failures counted in latency; stale-if-error serves counted separately, still in ok denominators; official_at10_all = hit@10 over all queries against canonical expect_domains)",
             queries.len(),
             ok,
             errors,
             stale_total,
             hit_ok_str,
             hit_all_str,
+            hit_all_str,
+            if ok > 0 {
+                uniq_domains_sum as f64 / ok as f64
+            } else {
+                0.0
+            },
             ver_hit,
             ver_total_all,
             percentile(lat.clone(), 50.0),
@@ -925,6 +937,34 @@ pub async fn run_bench(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn golden_dataset_shape() {
+        // Change 011: dataset expanded 110 -> 215 (ids unique, categories
+        // within the known set, every row has an expectation).
+        let text = std::fs::read_to_string("tests/golden/queries.jsonl").unwrap();
+        let qs = parse_golden(&text).unwrap();
+        assert_eq!(
+            qs.len(),
+            215,
+            "dataset size changed — update proposal/tasks"
+        );
+        let mut ids = std::collections::HashSet::new();
+        for q in &qs {
+            assert!(ids.insert(q.id.clone()), "duplicate id {}", q.id);
+            assert!(
+                !q.expect_domains.is_empty() || !q.expect_contains.is_empty(),
+                "{} has no expectation",
+                q.id
+            );
+        }
+        for cat in ["docs", "packages", "papers", "github"] {
+            assert!(
+                qs.iter().any(|q| q.category == cat),
+                "missing category {cat}"
+            );
+        }
+        assert!(qs.iter().filter(|q| q.doc_version.is_some()).count() >= 20);
+    }
     #[test]
     fn rate_str_denominators() {
         assert_eq!(rate_str(0, 0), "n/a");

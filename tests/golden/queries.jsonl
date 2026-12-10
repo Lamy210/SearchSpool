@@ -108,3 +108,108 @@
 {"id": "g108", "query": "react 19 release blog", "lang": "en", "category": "docs", "doc_version": "19", "expect_domains": ["react.dev"], "expect_contains": []}
 {"id": "g109", "query": "django 5.0 release notes", "lang": "en", "category": "docs", "doc_version": "5.0", "expect_domains": ["docs.djangoproject.com"], "expect_contains": []}
 {"id": "g110", "query": "rails 7.1 release notes", "lang": "en", "category": "docs", "doc_version": "7.1", "expect_domains": ["rubyonrails.org", "guides.rubyonrails.org"], "expect_contains": []}
+{"id": "g111", "query": "rust trait objects dyn dispatch", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["doc.rust-lang.org"], "expect_contains": []}
+{"id": "g112", "query": "tokio tasks spawn await futures", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["tokio.rs", "docs.rs"], "expect_contains": []}
+{"id": "g113", "query": "axum extractors path query json", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g114", "query": "hyper http2 server example", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs", "hyper.rs"], "expect_contains": []}
+{"id": "g115", "query": "serde_json Value arbitrary precision feature", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g116", "query": "reqwest gzip decompression feature", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g117", "query": "mdn Array prototype map method", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org"], "expect_contains": []}
+{"id": "g118", "query": "mdn fetch API promise handling", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org"], "expect_contains": []}
+{"id": "g119", "query": "go slog structured logging handler", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["pkg.go.dev", "go.dev"], "expect_contains": []}
+{"id": "g120", "query": "python asyncio gather concurrent tasks", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.python.org"], "expect_contains": []}
+{"id": "g121", "query": "django querysets filter exclude", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.djangoproject.com"], "expect_contains": []}
+{"id": "g122", "query": "flask routing url variables", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["flask.palletsprojects.com"], "expect_contains": []}
+{"id": "g123", "query": "react hooks useEffect cleanup", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["react.dev"], "expect_contains": []}
+{"id": "g124", "query": "vue reactivity ref reactive difference", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["vuejs.org"], "expect_contains": []}
+{"id": "g125", "query": "rxjs observables subscribe operators", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["rxjs.dev"], "expect_contains": []}
+{"id": "g126", "query": "kubernetes pods services networking model", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["kubernetes.io"], "expect_contains": []}
+{"id": "g127", "query": "docker compose volume mounts networking", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["docs.docker.com"], "expect_contains": []}
+{"id": "g128", "query": "terraform modules providers version constraints", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["developer.hashicorp.com"], "expect_contains": []}
+{"id": "g129", "query": "postgresql btree indexes performance", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["postgresql.org"], "expect_contains": []}
+{"id": "g130", "query": "sqlite WAL mode pragma journal_mode", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["sqlite.org"], "expect_contains": []}
+{"id": "g131", "query": "git interactive rebase squash commits", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["git-scm.com"], "expect_contains": []}
+{"id": "g132", "query": "systemd journalctl service logs", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["man7.org", "freedesktop.org"], "expect_contains": []}
+{"id": "g133", "query": "nginx upstream load balancing least_conn", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["nginx.org"], "expect_contains": []}
+{"id": "g134", "query": "redis publish subscribe channels blocking", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["redis.io"], "expect_contains": []}
+{"id": "g135", "query": "rustdoc documentation comments examples", "lang": "en", "category": "docs", "doc_version": null, "expect_domains": ["doc.rust-lang.org"], "expect_contains": []}
+{"id": "g136", "query": "Tokio 非同期タスク スポーン 使い方", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["tokio.rs", "docs.rs"], "expect_contains": []}
+{"id": "g137", "query": "Rust 所有権 ムーブ セマンティクス", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["doc.rust-lang.org"], "expect_contains": []}
+{"id": "g138", "query": "MDN JavaScript 配列 map メソッド", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org"], "expect_contains": []}
+{"id": "g139", "query": "Python asyncio イベントループ 実行", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.python.org"], "expect_contains": []}
+{"id": "g140", "query": "Kubernetes ポッド デプロイメント 設定", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["kubernetes.io"], "expect_contains": []}
+{"id": "g141", "query": "Docker Compose ネットワーク ボリューム", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.docker.com"], "expect_contains": []}
+{"id": "g142", "query": "Git リベース インタラクティブ 使い方", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["git-scm.com"], "expect_contains": []}
+{"id": "g143", "query": "PostgreSQL インデックス 作成 パフォーマンス", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["postgresql.org"], "expect_contains": []}
+{"id": "g144", "query": "React フック useState 使い方", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["react.dev"], "expect_contains": []}
+{"id": "g145", "query": "Vue リアクティビティ ref reactive", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["vuejs.org"], "expect_contains": []}
+{"id": "g146", "query": "Axios HTTP リクエスト エラーハンドリング", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["axios-http.com"], "expect_contains": []}
+{"id": "g147", "query": "Express ミドルウェア ルーティング", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["expressjs.com"], "expect_contains": []}
+{"id": "g148", "query": "Django モデル フィールド 定義", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.djangoproject.com"], "expect_contains": []}
+{"id": "g149", "query": "Flask テンプレート レンダリング Jinja", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["flask.palletsprojects.com"], "expect_contains": []}
+{"id": "g150", "query": "Go 並行 goroutine チャネル", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["go.dev", "pkg.go.dev"], "expect_contains": []}
+{"id": "g151", "query": "Rust anyhow エラー コンテキスト", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g152", "query": "TypeScript ジェネリクス 入門", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["typescriptlang.org"], "expect_contains": []}
+{"id": "g153", "query": "CSS フレックスボックス レイアウト", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org"], "expect_contains": []}
+{"id": "g154", "query": "HTTP ステータスコード 一覧 意味", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org"], "expect_contains": []}
+{"id": "g155", "query": "正規表現 検索置換 使い方", "lang": "ja", "category": "docs", "doc_version": null, "expect_domains": ["developer.mozilla.org"], "expect_contains": []}
+{"id": "g156", "query": "serde crates serialization framework", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["crates.io"], "expect_contains": []}
+{"id": "g157", "query": "tokio crates async runtime", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["crates.io"], "expect_contains": []}
+{"id": "g158", "query": "anyhow crates error handling", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["crates.io"], "expect_contains": []}
+{"id": "g159", "query": "thiserror crates operator traits", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["crates.io"], "expect_contains": []}
+{"id": "g160", "query": "clap crates command line parser", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["crates.io"], "expect_contains": []}
+{"id": "g161", "query": "reqwest crates http client", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["crates.io"], "expect_contains": []}
+{"id": "g162", "query": "react npm user interface library", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["npmjs.com"], "expect_contains": []}
+{"id": "g163", "query": "express npm web framework node", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["npmjs.com"], "expect_contains": []}
+{"id": "g164", "query": "axios npm promise http client", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["npmjs.com"], "expect_contains": []}
+{"id": "g165", "query": "typescript npm compiler language", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["npmjs.com"], "expect_contains": []}
+{"id": "g166", "query": "vite npm frontend build tool", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["npmjs.com"], "expect_contains": []}
+{"id": "g167", "query": "zod npm schema validation typescript", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["npmjs.com"], "expect_contains": []}
+{"id": "g168", "query": "requests python http library", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pypi.org"], "expect_contains": []}
+{"id": "g169", "query": "flask python web framework", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pypi.org"], "expect_contains": []}
+{"id": "g170", "query": "django python web framework", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pypi.org"], "expect_contains": []}
+{"id": "g171", "query": "pydantic python data validation", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pypi.org"], "expect_contains": []}
+{"id": "g172", "query": "httpx python http client async", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["pypi.org"], "expect_contains": []}
+{"id": "g173", "query": "ecto hex elixir database wrapper", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["hex.pm"], "expect_contains": []}
+{"id": "g174", "query": "phoenix hex elixir web framework", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["hex.pm"], "expect_contains": []}
+{"id": "g175", "query": "jason hex elixir json library", "lang": "en", "category": "packages", "doc_version": null, "expect_domains": ["hex.pm"], "expect_contains": []}
+{"id": "g176", "query": "BERT pre-training deep bidirectional transformer representations paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g177", "query": "Deep Residual Learning for Image Recognition ResNet paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g178", "query": "Generative Adversarial Networks GAN original paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g179", "query": "Language Models are Few-Shot Learners GPT-3 paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g180", "query": "Denoising Diffusion Probabilistic Models DDPM paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g181", "query": "LoRA low-rank adaptation of large language models paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g182", "query": "Chain-of-Thought Prompting Elicits Reasoning paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g183", "query": "Retrieval-Augmented Generation for Knowledge-Intensive NLP paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g184", "query": "An Image is Worth 16x16 Words Vision Transformer paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g185", "query": "Playing Atari with Deep Reinforcement Learning DQN paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g186", "query": "Efficient Estimation of Word Representations Word2Vec paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g187", "query": "Sequence to Sequence Learning with Neural Networks paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g188", "query": "Adam A Method for Stochastic Optimization paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g189", "query": "Training Language Models to Follow Instructions InstructGPT paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g190", "query": "Scaling Laws for Neural Language Models paper", "lang": "en", "category": "papers", "doc_version": null, "expect_domains": ["arxiv.org"], "expect_contains": []}
+{"id": "g191", "query": "astral-sh ruff python linter repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/astral-sh"], "expect_contains": []}
+{"id": "g192", "query": "tailwindlabs tailwindcss repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/tailwindlabs"], "expect_contains": []}
+{"id": "g193", "query": "vitejs vite repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/vitejs"], "expect_contains": []}
+{"id": "g194", "query": "vuejs core repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/vuejs"], "expect_contains": []}
+{"id": "g195", "query": "sveltejs svelte repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/sveltejs"], "expect_contains": []}
+{"id": "g196", "query": "denoland deno repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/denoland"], "expect_contains": []}
+{"id": "g197", "query": "ollama ollama repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/ollama"], "expect_contains": []}
+{"id": "g198", "query": "langchain-ai langchain repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/langchain-ai"], "expect_contains": []}
+{"id": "g199", "query": "huggingface transformers repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/huggingface"], "expect_contains": []}
+{"id": "g200", "query": "microsoft vscode repository", "lang": "en", "category": "github", "doc_version": null, "expect_domains": ["github.com/microsoft"], "expect_contains": []}
+{"id": "g201", "query": "tokio 1.38 task cancellation shutdown", "lang": "en", "category": "docs", "doc_version": "1.38", "expect_domains": ["tokio.rs", "docs.rs"], "expect_contains": []}
+{"id": "g202", "query": "rust 1.80 iterator adapters chain", "lang": "en", "category": "docs", "doc_version": "1.80", "expect_domains": ["doc.rust-lang.org"], "expect_contains": []}
+{"id": "g203", "query": "python 3.12 f-string nested quotes grammar", "lang": "en", "category": "docs", "doc_version": "3.12", "expect_domains": ["docs.python.org"], "expect_contains": []}
+{"id": "g204", "query": "go 1.22 range over integer loop", "lang": "en", "category": "docs", "doc_version": "1.22", "expect_domains": ["go.dev", "pkg.go.dev"], "expect_contains": []}
+{"id": "g205", "query": "kubernetes 1.30 pod security admission", "lang": "en", "category": "docs", "doc_version": "1.30", "expect_domains": ["kubernetes.io"], "expect_contains": []}
+{"id": "g206", "query": "react 19 actions useActionState forms", "lang": "en", "category": "docs", "doc_version": "19", "expect_domains": ["react.dev"], "expect_contains": []}
+{"id": "g207", "query": "django 5.0 database check constraints", "lang": "en", "category": "docs", "doc_version": "5.0", "expect_domains": ["docs.djangoproject.com"], "expect_contains": []}
+{"id": "g208", "query": "node 22 built in test runner mock", "lang": "en", "category": "docs", "doc_version": "22", "expect_domains": ["nodejs.org"], "expect_contains": []}
+{"id": "g209", "query": "typescript 5.5 inferred type predicates", "lang": "en", "category": "docs", "doc_version": "5.5", "expect_domains": ["typescriptlang.org"], "expect_contains": []}
+{"id": "g210", "query": "postgresql 16 logical replication origins", "lang": "en", "category": "docs", "doc_version": "16", "expect_domains": ["postgresql.org"], "expect_contains": []}
+{"id": "g211", "query": "axios 1.7 interceptors delays", "lang": "en", "category": "docs", "doc_version": "1.7", "expect_domains": ["axios-http.com"], "expect_contains": []}
+{"id": "g212", "query": "vite 5 library mode build", "lang": "en", "category": "docs", "doc_version": "5", "expect_domains": ["vite.dev"], "expect_contains": []}
+{"id": "g213", "query": "axum 0.8 routing nest middleware", "lang": "en", "category": "docs", "doc_version": "0.8", "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g214", "query": "serde_json 1.0 map ordering preserve_order", "lang": "en", "category": "docs", "doc_version": "1.0", "expect_domains": ["docs.rs"], "expect_contains": []}
+{"id": "g215", "query": "flask 3.0 async views streaming", "lang": "en", "category": "docs", "doc_version": "3.0", "expect_domains": ["flask.palletsprojects.com"], "expect_contains": []}

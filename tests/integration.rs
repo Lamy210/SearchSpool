@@ -89,6 +89,18 @@ async fn start_mock() -> MockServer {
                 } else if path.starts_with("/nostore") {
                     nhits.fetch_add(1, Ordering::SeqCst);
                     ("200 OK", "text/html", page_html())
+                } else if path.starts_with("/llms.txt") {
+                    (
+                        "200 OK",
+                        "text/plain",
+                        "# Mock Docs\n\n- [Tokio runtime guide](/guide/tokio): Tokio async runtime guide\n- [Other page](/other): unrelated content\n".to_string(),
+                    )
+                } else if path.starts_with("/openapi.json") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"info":{"title":"Mock API"},"paths":{"/tokio/items":{"get":{"summary":"List tokio items"}}}}"#.to_string(),
+                    )
                 } else if path.starts_with("/robots.txt") {
                     rhits.fetch_add(1, Ordering::SeqCst);
                     (
@@ -825,4 +837,175 @@ async fn resolve_url_follows_redirects_with_head() {
         .await
         .unwrap();
     assert!(fin_self.ends_with("/page"), "final: {fin_self}");
+}
+
+#[tokio::test]
+async fn circuit_breaker_opens_after_consecutive_failures() {
+    // Closed-port SearXNG: 3 failures open the breaker; the 4th fast-mode
+    // search must fail fast with circuit_open in the trace (no network wait).
+    let cfg = Config {
+        searxng_urls: vec!["http://127.0.0.1:59997".into()],
+        backend_timeout_fast_ms: 300,
+        search_overall_fast_ms: 1500,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    for i in 0..3 {
+        let err = engine
+            .web_search(
+                &format!("breaker probe query {i}"),
+                Some(5),
+                Category::General,
+                None,
+                Mode::Fast,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("search failed"), "{err}");
+    }
+    let t0 = std::time::Instant::now();
+    let err = engine
+        .web_search(
+            "breaker probe query final",
+            Some(5),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("circuit_open") || err.contains("circuit breaker"),
+        "expected circuit_open, got: {err}"
+    );
+    assert!(
+        t0.elapsed() < std::time::Duration::from_millis(900),
+        "breaker-open call should fail fast: {:?}",
+        t0.elapsed()
+    );
+    let snap = engine.breaker_snapshots();
+    assert!(snap.iter().any(|b| b.state == "open"), "{snap:?}");
+}
+
+#[tokio::test]
+async fn stale_if_error_serves_expired_search_and_fetch() {
+    // Search: expired entry under the same key is served (marked) when
+    // the live backend is unreachable.
+    let cfg = Config {
+        searxng_urls: vec!["http://127.0.0.1:59996".into()],
+        backend_timeout_fast_ms: 300,
+        search_overall_fast_ms: 1500,
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let key = engine.cache_key("tokio async", "", Category::General, 8, Mode::Fast, None);
+    engine.cache().put_search(
+        &key,
+        &[searchspool::model::SearchResult::new(
+            "https://example.com/stale",
+            "StaleTokio",
+            "stale snippet text",
+            "searxng",
+        )],
+        -3600,
+    );
+    let out = engine
+        .web_search(
+            "tokio async",
+            Some(8),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(out.text.contains("StaleTokio"), "{}", out.text);
+    assert!(out.text.contains("stale-if-error"), "{}", out.text);
+    assert!(out.cache_hit);
+
+    // Fetch: expired page + dead origin -> stale copy served, marked.
+    let url = "http://127.0.0.1:59996/stale-page";
+    let canon = searchspool::urlutil::fetch_key(url);
+    let fp = searchspool::cache::policy_fingerprint(&engine.cfg);
+    engine.cache().put_page_full(&searchspool::cache::PagePut {
+        url,
+        canonical: &canon,
+        title: "StalePage",
+        text: "STALEFETCHBODY tokio runtime text here",
+        raw: b"seed",
+        ttl_secs: -3600,
+        etag: None,
+        last_modified: None,
+        provider: "web_fetch",
+        policy_fp: &fp,
+        vary: None,
+    });
+    let out = engine.web_fetch(url, None, Some(1000), None).await.unwrap();
+    assert!(out.text.contains("STALEFETCHBODY"), "{}", out.text);
+    assert!(out.text.contains("stale-if-error"), "{}", out.text);
+    assert!(out.from_cache);
+}
+
+#[tokio::test]
+async fn deep_docs_backends_via_mock_llms_and_openapi() {
+    let mock = start_mock().await;
+    // No web backends: deep docs must be served by llms-txt/openapi only.
+    let mut cfg = test_cfg(&mock);
+    cfg.searxng_urls = Vec::new();
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let q = format!("tokio {}", mock.base);
+    let out = engine
+        .web_search(&q, Some(8), Category::Docs, None, Mode::Deep, None, None)
+        .await
+        .unwrap();
+    assert!(out.text.contains("Tokio runtime guide"), "{}", out.text);
+    assert!(out.text.contains("/guide/tokio"), "{}", out.text);
+    assert!(
+        out.backend_trace.iter().any(|t| t.starts_with("llms-txt:")),
+        "{:?}",
+        out.backend_trace
+    );
+    assert!(
+        out.backend_trace.iter().any(|t| t.starts_with("openapi:")),
+        "{:?}",
+        out.backend_trace
+    );
+    assert!(out.text.contains("/tokio/items"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn explicit_robots_disallow_never_serves_stale() {
+    let mock = start_mock().await;
+    let cfg = test_cfg(&mock);
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    // Seed an expired, same-policy page for a robots-disallowed path.
+    let url = format!("{}/blocked", mock.base);
+    let canon = searchspool::urlutil::fetch_key(&url);
+    let fp = searchspool::cache::policy_fingerprint(&engine.cfg);
+    engine.cache().put_page_full(&searchspool::cache::PagePut {
+        url: &url,
+        canonical: &canon,
+        title: "BlockedPage",
+        text: "BLOCKEDBODY should never be served stale here",
+        raw: b"seed",
+        ttl_secs: -3600,
+        etag: None,
+        last_modified: None,
+        provider: "web_fetch",
+        policy_fp: &fp,
+        vary: None,
+    });
+    let err = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("robots"), "{err}");
+    assert!(!err.contains("BLOCKEDBODY"), "{err}");
 }

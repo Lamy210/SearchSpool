@@ -78,6 +78,15 @@ pub struct PoolMetrics {
 /// Cheap, unauthenticated-safe health view: atomics only (no DB lock,
 /// no process spawn), backend *kinds* only (no URLs/hosts).
 #[derive(Debug, Clone, Serialize)]
+pub struct BreakerSnapshot {
+    pub name: String,
+    /// closed | open | half_open
+    pub state: String,
+    pub consecutive_failures: u32,
+    pub cooldown_remaining_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct HealthSnapshot {
     pub status: &'static str,
     pub version: &'static str,
@@ -87,6 +96,7 @@ pub struct HealthSnapshot {
     pub fetches: u64,
     pub fetch_cache_hits: u64,
     pub rate_limited: u64,
+    pub breakers: Vec<BreakerSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +112,7 @@ pub struct MetricsSnapshot {
     /// trust-boundary namespace without exposing configuration.
     pub policy_namespace: String,
     pub backend_fingerprint_short: String,
+    pub breakers: Vec<BreakerSnapshot>,
 }
 
 /// Current process RSS in bytes. Linux: /proc/self/status VmRSS.

@@ -148,13 +148,19 @@ fn robots_outcome(res: &Result<Fetched, String>) -> (RobotsRules, Option<u64>) {
             RobotsRules {
                 disallow: vec!["/".to_string()],
                 allow: vec![],
+                unreachable: false,
             },
             Some(300),
         ),
         Err(_) => (
+            // Transport-level failure (connection refused, DNS, timeout):
+            // origin may simply be down. Flagged `unreachable` so callers
+            // can tell this from an explicit disallow (stale-if-error
+            // eligibility depends on the distinction — ADR-0014).
             RobotsRules {
                 disallow: vec!["/".to_string()],
                 allow: vec![],
+                unreachable: true,
             },
             None,
         ),
@@ -165,6 +171,20 @@ fn robots_outcome(res: &Result<Fetched, String>) -> (RobotsRules, Option<u64>) {
 struct RobotsRules {
     disallow: Vec<String>,
     allow: Vec<String>,
+    /// True only for transient transport failures of the robots fetch
+    /// itself (never cached): the origin could not be reached at all,
+    /// as opposed to an explicit `Disallow:` (or cached 5xx) rule.
+    unreachable: bool,
+}
+
+/// Outcome of a robots policy check. `Unreachable` is distinct from
+/// `Disallowed`: the fetch still fails closed, but stale-if-error may
+/// serve a previously validated copy (ADR-0014).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RobotsDecision {
+    Allowed,
+    Disallowed,
+    Unreachable,
 }
 
 /// robots.txt pattern match: `*` matches any sequence, trailing `$`
@@ -208,6 +228,16 @@ fn robots_pattern_matches(pattern: &str, path: &str) -> bool {
         pi += 1;
     }
     pi == p.len() || !anchored
+}
+
+fn decision_for(rules: &RobotsRules, path: &str) -> RobotsDecision {
+    if rules.unreachable {
+        RobotsDecision::Unreachable
+    } else if rules.is_allowed(path) {
+        RobotsDecision::Allowed
+    } else {
+        RobotsDecision::Disallowed
+    }
 }
 
 impl RobotsRules {
@@ -534,11 +564,22 @@ impl Fetcher {
             if prev_scheme == "https" && current.scheme() == "http" {
                 return Err("refused https\u{2192}http downgrade redirect".into());
             }
-            if enforce_robots && !self.robots_allowed(&current, deadline).await {
-                return Err(
-                    "blocked by site robots.txt (set SEARCHSPOOL_RESPECT_ROBOTS=0 to override)"
-                        .into(),
-                );
+            if enforce_robots {
+                match self.robots_decision(&current, deadline).await {
+                    RobotsDecision::Allowed => {}
+                    RobotsDecision::Disallowed => {
+                        return Err(
+                            "blocked by site robots.txt (set SEARCHSPOOL_RESPECT_ROBOTS=0 to override)"
+                                .into(),
+                        );
+                    }
+                    // Fail closed for this call, but with a distinct
+                    // transient-error message so stale-if-error can tell
+                    // "origin down" from "origin said no" (ADR-0014).
+                    RobotsDecision::Unreachable => {
+                        return Err("robots.txt unreachable (origin may be down)".into());
+                    }
+                }
             }
             if std::time::Instant::now() >= deadline {
                 return Err("upstream timeout (overall fetch deadline)".into());
@@ -684,7 +725,12 @@ impl Fetcher {
             let ok_text = is_html
                 || ctype.contains("text/plain")
                 || ctype.contains("text/markdown")
-                || ctype.contains("application/json");
+                || ctype.contains("application/json")
+                // YAML specs (OpenAPI) are plain text; still size-capped
+                // and served as untrusted data like any other text type.
+                || ctype.contains("text/yaml")
+                || ctype.contains("application/yaml")
+                || ctype.contains("application/x-yaml");
             if !ok_text && !ctype.is_empty() {
                 return Err(format!(
                     "unsupported content type: {}",
@@ -705,9 +751,9 @@ impl Fetcher {
         Err("too many redirects".into())
     }
 
-    async fn robots_allowed(&self, url: &Url, deadline: std::time::Instant) -> bool {
+    async fn robots_decision(&self, url: &Url, deadline: std::time::Instant) -> RobotsDecision {
         if !self.cfg.respect_robots {
-            return true;
+            return RobotsDecision::Allowed;
         }
         let host = url.host_str().unwrap_or("");
         let host_fmt = if host.contains(':') && !host.starts_with('[') {
@@ -726,7 +772,7 @@ impl Fetcher {
             let mut cache = self.robots_cache.lock().unwrap();
             if let Some((rules, fetched_at, ttl)) = cache.get(&origin) {
                 if fetched_at.elapsed() < Duration::from_secs(*ttl) {
-                    return rules.is_allowed(url.path());
+                    return decision_for(rules, url.path());
                 }
                 cache.remove(&origin);
             }
@@ -745,10 +791,10 @@ impl Fetcher {
         if !leader {
             let remain = deadline.saturating_duration_since(std::time::Instant::now());
             return match tokio::time::timeout(remain, cell.wait()).await {
-                Ok(rules) => rules.is_allowed(url.path()),
+                Ok(rules) => decision_for(&rules, url.path()),
                 // Leader wedged past our deadline: fail open (documented PoC
                 // robots policy) rather than hang the caller.
-                Err(_) => true,
+                Err(_) => RobotsDecision::Allowed,
             };
         }
         // Guard created BEFORE the cache recheck: every leader exit path
@@ -765,11 +811,11 @@ impl Fetcher {
             let cache = self.robots_cache.lock().unwrap();
             if let Some((rules, fetched_at, ttl)) = cache.get(&origin) {
                 if fetched_at.elapsed() < Duration::from_secs(*ttl) {
-                    let allowed = rules.is_allowed(url.path());
+                    let decision = decision_for(rules, url.path());
                     let rules = rules.clone();
                     drop(cache);
                     guard.finish(rules);
-                    return allowed;
+                    return decision;
                 }
             }
         }
@@ -793,7 +839,7 @@ impl Fetcher {
         ))
         .await;
         let (parsed, ttl) = robots_outcome(&res);
-        let allowed = parsed.is_allowed(url.path());
+        let decision = decision_for(&parsed, url.path());
         if let Some(ttl_secs) = ttl {
             let mut cache = self.robots_cache.lock().unwrap();
             if cache.len() >= 256 {
@@ -805,7 +851,7 @@ impl Fetcher {
             );
         }
         guard.finish(parsed);
-        allowed
+        decision
     }
 
     /// Re-validate a (possibly cached) URL against CURRENT policy before
@@ -825,10 +871,17 @@ impl Fetcher {
     ) -> Result<(), String> {
         self.validate_url(url)?;
         let _ = self.resolve_and_pin(url, deadline).await?;
-        if !self.robots_allowed(url, deadline).await {
-            return Err(
-                "blocked by site robots.txt (set SEARCHSPOOL_RESPECT_ROBOTS=0 to override)".into(),
-            );
+        match self.robots_decision(url, deadline).await {
+            RobotsDecision::Allowed => {}
+            RobotsDecision::Disallowed => {
+                return Err(
+                    "blocked by site robots.txt (set SEARCHSPOOL_RESPECT_ROBOTS=0 to override)"
+                        .into(),
+                );
+            }
+            RobotsDecision::Unreachable => {
+                return Err("robots.txt unreachable (origin may be down)".into());
+            }
         }
         Ok(())
     }
@@ -943,10 +996,26 @@ mod tests {
         let (rules, ttl) = robots_outcome(&Err("upstream HTTP 503".to_string()));
         assert_eq!(ttl, Some(300));
         assert!(!rules.is_allowed("/anything"));
-        // Network/timeout unreachable: complete disallow, never cached
+        // Network/timeout unreachable: complete disallow, never cached,
+        // but flagged unreachable (transient) vs explicit disallow.
         let (rules, ttl) = robots_outcome(&Err("upstream timeout".to_string()));
         assert_eq!(ttl, None);
         assert!(!rules.is_allowed("/anything"));
+        assert!(rules.unreachable);
+        assert_eq!(
+            decision_for(&rules, "/anything"),
+            RobotsDecision::Unreachable
+        );
+        // 5xx is a cached complete-disallow, NOT transient-unreachable.
+        let (rules5, _) = robots_outcome(&Err("upstream HTTP 503".to_string()));
+        assert!(!rules5.unreachable);
+        assert_eq!(
+            decision_for(&rules5, "/anything"),
+            RobotsDecision::Disallowed
+        );
+        // Explicit Disallow: rule is Disallowed, never Unreachable.
+        let (rulesd, _) = robots_outcome(&ok("User-agent: *\nDisallow: /\n"));
+        assert_eq!(decision_for(&rulesd, "/x"), RobotsDecision::Disallowed);
     }
 
     #[test]

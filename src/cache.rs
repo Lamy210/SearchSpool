@@ -291,6 +291,24 @@ impl SearchCache {
         Some(arc)
     }
 
+    /// Fetch a search entry INCLUDING expired rows (stale-if-error).
+    /// The key already encodes policy+provider fingerprints, so a hit
+    /// here is same-posture by construction. Returns (results, created_at).
+    pub fn get_search_any(&self, key: &str) -> Option<(std::sync::Arc<Vec<SearchResult>>, i64)> {
+        let conn = self.db.lock().ok()?;
+        let (blob, created_at) = conn
+            .query_row(
+                "SELECT results_zstd, created_at FROM searches WHERE query_key=?1",
+                params![key],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .ok()?;
+        drop(conn);
+        let raw = zstd_decompress(&blob).ok()?;
+        let v: Vec<SearchResult> = serde_json::from_slice(&raw).ok()?;
+        Some((std::sync::Arc::new(v), created_at))
+    }
+
     pub fn put_search(&self, key: &str, results: &[SearchResult], ttl_secs: i64) {
         let arc = std::sync::Arc::new(results.to_vec());
         self.l1_search
@@ -724,6 +742,24 @@ impl SearchCache {
                 now + ttl_secs,
             ),
         );
+    }
+
+    /// All page canonical keys (bench profiling: naive-scan baseline
+    /// enumerates every page, FTS does not).
+    pub fn all_canonicals(&self) -> Vec<String> {
+        let conn = match self.db.lock() {
+            Ok(c) => c,
+            Err(_) => return vec![],
+        };
+        let mut stmt = match conn.prepare("SELECT canonical FROM pages") {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0));
+        match rows {
+            Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+            Err(_) => vec![],
+        }
     }
 
     /// Local full-text search over cached pages (FTS5 trigram; ordered by BM25).

@@ -1328,4 +1328,36 @@ async fn mojeek_sourced_entries_never_serve_stale() {
         .await
         .unwrap_err();
     assert!(!err.contains("MojeekHit"), "{err}");
+    // Merged provenance ("brave+mojeek") must not evade the guard.
+    let key2 = engine.cache_key(
+        "mojeek stale guard merged",
+        "",
+        Category::General,
+        8,
+        Mode::Fast,
+        None,
+    );
+    engine.cache().put_search(
+        &key2,
+        &[searchspool::model::SearchResult::new(
+            "https://example.com/mjk2",
+            "MergedHit",
+            "snippet",
+            "brave+mojeek",
+        )],
+        -3600,
+    );
+    let err2 = engine
+        .web_search(
+            "mojeek stale guard merged",
+            Some(8),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(!err2.contains("MergedHit"), "{err2}");
 }

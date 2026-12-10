@@ -46,7 +46,7 @@ enum Cmd {
         #[arg(long)]
         max_tokens: Option<usize>,
     },
-    /// Offline benchmark harness (no network unless --live-search is given)
+    /// Benchmark harness (offline sections deterministic; --golden/--load-agents/--task/--live-search use the configured backend)
     Bench {
         #[arg(long = "live-search")]
         live_search: Option<String>,
@@ -54,6 +54,12 @@ enum Cmd {
         soak_secs: Option<u64>,
         #[arg(long = "golden")]
         golden: Option<String>,
+        #[arg(long = "load-agents")]
+        load_agents: Option<usize>,
+        #[arg(long = "bigdb")]
+        bigdb_mb: Option<u64>,
+        #[arg(long = "task")]
+        task: Option<String>,
     },
     /// Environment/doctor checks (backends, cache, daemon, reachability)
     Doctor,
@@ -212,6 +218,9 @@ async fn main() -> anyhow::Result<()> {
             live_search,
             soak_secs,
             golden,
+            load_agents,
+            bigdb_mb,
+            task,
         } => {
             // Isolated throwaway cache so bench never pollutes the real one.
             let mut cfg = cfg;
@@ -223,6 +232,9 @@ async fn main() -> anyhow::Result<()> {
                 live_search.as_deref(),
                 soak_secs,
                 golden.as_deref(),
+                load_agents,
+                bigdb_mb,
+                task.as_deref(),
             )
             .await?
         }

@@ -88,6 +88,32 @@ rates need unthrottled egress or a Brave API key. First paced run
 before engine suspension-config (brave-only general category +
 absolutized /go/ links) is not comparable and is not reported.
 
+### Load / BigDB / Task modes (2026-12-11)
+
+```
+$ searchspool bench --bigdb 100        # local file DB, no network
+bigdb: target_mb=100 pages=794 live_bytes=104955904 cold_get_p50=0.031 cold_get_p95=0.051 fts_hits=5 fts_ms=159.519 (single-shot; L1-cold only — SQLite/OS caches warm, same-page reads)
+  (build+measure wall ~10.2s; cold = L1 invalidated per read)
+
+$ searchspool bench --load-agents 30   # live local SearXNG (brave-only config)
+load_agents: n=30 ok=0 errors=30 wall_ms=1010 p50=509 p95=908 max=1009
+  (distinct cold queries; ALL failed with upstream empty responses —
+  the free brave engine throttled this egress IP after the golden run.
+  Counted failure, not a SearchSpool latency result.)
+
+$ searchspool bench --task "tokio async runtime"
+task: search FAILED (counted): empty response (same throttled window;
+sequential single queries succeeded at 235-328 ms earlier the same day
+in the PR-B session — see Live section above).
+```
+
+Findings: (1) L1-cold reads (SQLite/OS page cache warm, same page) stay ≤0.1 ms at 100 MB live DB locally — true disk-cold remains unmeasured;
+(2) 30-way concurrent distinct queries against free web engines are
+upstream-bound (throttling/empty results), so agent parallelism must
+budget upstream rate limits (our per-backend buckets/gates bound our
+side; engine suspensions are outside our control); (3) representative
+load/task numbers remain unverified pending unthrottled egress.
+
 Notes & honesty labels:
 
 - The extraction fixture’s boilerplate sits outside `<article>`; real
@@ -95,7 +121,7 @@ Notes & honesty labels:
 - Cache latencies: L1 hits are sub-µs; cold L2 (SQLite+zstd per read,
   L1 invalidated every iteration) p50 0.009 ms — both far under the 20 ms
   target on this machine, but this is a 1-page in-memory/empty-ish DB;
-  cold-cache behaviour at 100MB+ scale remains unmeasured.
+  L1-cold behaviour at 100MB+ scale measured (above); true disk-cold (OS cache eviction) remains unmeasured.
 - Synthetic nDCG (4-case synthetic corpus: en/ja/github/versioned) proves the fusion code path improves
   over a single adversarially-ranked list; it is **not** evidence about
   web ranking quality. The 40–60-query pooled golden set with ja/en

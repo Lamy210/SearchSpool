@@ -436,6 +436,17 @@ impl Engine {
     /// Resolve a URL's final destination through the SSRF-guarded fetcher
     /// (HEAD, redirects followed with per-hop validation). Used by the
     /// golden bench to judge redirector links by their real destination.
+    /// SSRF-guarded raw fetch with a hard decoded-byte cap (bench raw
+    /// baseline). Returns (final_url, body bytes, content_type).
+    pub async fn fetch_raw_capped(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> Result<(String, Vec<u8>, String), String> {
+        let f = self.fetcher.fetch_raw(url, max_bytes).await?;
+        Ok((f.final_url, f.body, f.content_type))
+    }
+
     pub async fn resolve_url(&self, url: &str) -> Result<String, String> {
         self.fetcher.resolve_final_url(url).await
     }

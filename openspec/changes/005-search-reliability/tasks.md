@@ -11,4 +11,4 @@
 - [x] Release workflow SHA-pinned actions; alpha gate table + CHANGELOG + version bump
 - [x] OpenCode live multi-session verification (manual, recorded honestly)
 - [x] Live golden/load/task/bigdb reruns recorded in docs/benchmark.md
-- [ ] Independent review round
+- [x] Independent review round (2 rounds; round-1 blockers C1/H1/H2/H3 fixed, round-2 approve-with-nits)

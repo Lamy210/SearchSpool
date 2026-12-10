@@ -173,6 +173,9 @@ opencode mcp add searchspool --env SEARCHSPOOL_SEARXNG_URL=http://127.0.0.1:8888
 opencode mcp list   # verify: searchspool connected
 ```
 
+Verified tool-name mapping, latency/token measurements, failure behaviour and
+the fallback policy are in [`docs/mcp-integration.md`](docs/mcp-integration.md).
+
 ## CLI (no MCP client needed)
 
 ```sh

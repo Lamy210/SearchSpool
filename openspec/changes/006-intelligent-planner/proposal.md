@@ -13,7 +13,7 @@ raises recall without any extra LLM/GPU/paid dependency.
 
 - Rule-based planner (`src/planner.rs`, pure functions):
   - intent signals beyond today's category router: freshness
-    (today/latest/news/changelog/year cues), exactness (quoted phrase,
+    (today/latest/news/changelog cues), exactness (quoted phrase,
     error code, code span), compound structure (compare X vs Y,
     semicolons, coordinated entities).
   - version detection per Context7 rules: version adjacent to a
@@ -27,16 +27,16 @@ raises recall without any extra LLM/GPU/paid dependency.
   - budgets: `Mode` gains `Balanced` and `Research` tiers mapping to
     (subquery caps 2/3/4 with one shared overall deadline per mode:
     Balanced/Deep = deep overall, Research = 1.5x deep overall). Existing `fast`/`deep` values unchanged (MCP compat).
-- Deep/Research execution: planner subqueries (≤3) run against the web
+- Deep/Research execution: planner subqueries (mode-capped 2/3/4) run against the web
   chain; results fuse through existing RRF (each subquery's list is a
   separate ranked list). Skipped for exact/error-code queries.
 - Local FTS fallback: when fan-out yields zero lists *and* no stale
   search entry exists, serve local FTS5 hits (`search_pages`) marked
-  `[local-fts-fallback]`, within budget. Never in Fast mode for
-  general queries unless all web backends failed (same condition).
-- BM25F: FTS5 `bm25(pages_fts, 2.0, 1.0)` title-weighted (title column
-  first) — swept in bench micro-fixture; weight kept only if the
-  fixture ranking does not regress.
+  `[local-fts-fallback]`, within budget (freshness-planned queries
+  skip both stale and FTS serving).
+- BM25F: FTS5 `bm25(pages_fts, 0.0, 2.0, 1.0)` title-weighted (canonical
+  UNINDEXED placeholder, then title, then text) — fixture-direction
+  checked only; no corpus-level claim.
 
 ## Non-goals
 

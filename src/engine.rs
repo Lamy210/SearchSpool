@@ -530,7 +530,11 @@ impl Engine {
     /// hits hard-expire at 3600s regardless of configured TTL, and are
     /// excluded from stale-if-error serving below.
     fn search_ttl_for(&self, results: &[SearchResult]) -> i64 {
-        if results.iter().any(|r| r.source == "mojeek") {
+        // Merged provenance ("brave+mojeek" from fusion) counts too.
+        if results
+            .iter()
+            .any(|r| r.source.split('+').any(|s| s == "mojeek"))
+        {
             self.cfg.search_ttl_secs.min(3600)
         } else {
             self.cfg.search_ttl_secs
@@ -1520,7 +1524,9 @@ impl Engine {
                 let stale_entry = stale_entry.filter(|(stale, _)| {
                     // Mojeek-sourced entries: Startup terms cap caching
                     // at 1h — never stale-serve them (review H1).
-                    !stale.iter().any(|r| r.source == "mojeek")
+                    !stale
+                        .iter()
+                        .any(|r| r.source.split('+').any(|s| s == "mojeek"))
                 });
                 if let Some((stale, created_at)) = stale_entry {
                     let results: Vec<SearchResult> = stale.iter().take(count).cloned().collect();

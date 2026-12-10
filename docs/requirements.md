@@ -91,7 +91,7 @@ Unverified items are never reported as passed.
 
 | Task | Status | Implementation | Acceptance tests | Measurement |
 |---|---|---|---|---|
-| Mwmbl backend (keyless, opt-in) | ✅ live-verified | `src/backend/mwmbl.rs`, bucket 1/s; registered only on `SEARCHSPOOL_ENABLE_MWMBL=1` or key (1,000 req/mo anonymous quota) | unit parse | live CLI smoke ok (benchmark.md) |
+| Mwmbl backend (keyless, opt-in) | ✅ anonymous live-verified / ⚠ keyed path unverified | `src/backend/mwmbl.rs`, bucket 1/s; registered only on `SEARCHSPOOL_ENABLE_MWMBL=1` or key (1,000 req/mo anonymous quota) | unit parse | live CLI smoke ok (benchmark.md) |
 | Mojeek backend (keyed) | 🟡 parse-verified | `src/backend/mojeek.rs`, env key; Startup ≤1h cache constraint documented | unit parse | ⚠ no key in dev env |
 | Marginalia backend (own-key only) | 🟡 parse-verified | `src/backend/marginalia.rs`, env key; shared `public` key never shipped (CC-BY-NC-SA on free-key data) | unit parse | ⚠ no key in dev env |
 | Brave cache-ToS caveat | ⚠ documented | transient-only storage vs persistent cache — operator responsibility | — | research.md note |

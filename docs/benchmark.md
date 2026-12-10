@@ -334,6 +334,33 @@ tokenizer change; trigram (ADR-0003) stands, now measured. Lindera
 (dictionary size) and Tantivy (dep churn/MSRV) remain research-only
 rejects, unmeasured ⚠.
 
+Reliability/records run (2026-12-11, release http build on main+PR20 tree):
+
+```
+load_agents: n=30 ok=6 errors=24 wall_ms=10004 p50=9758 p95=10003 max=10003 (distinct cold queries, failures counted)
+soak: secs=120 ops=34261 errors=0 pages=501 searches=31 live_bytes=471040
+SBOM (local, cargo-cyclonedx 0.5.10 --all-features): 313 components, spec 1.5
+Binary smoke: --version 0.1.0-alpha.1; stdio initialize+tools/list OK;
+  serve-http /healthz ok + /mcp initialize OK (version 0.1.0-alpha.1)
+```
+
+Load 6/30: the brave engine was in its throttled/empty state for most
+of the window (24 upstream-empty failures counted, wall = deep
+deadline). Partial success (6) shows graceful degradation rather than
+hangs. Soak: 120s offline loop, 34,261 ops, 0 errors — a bounded
+smoke, NOT the 24h soak (still not run; formal gate).
+
+Competitor baseline (same window, first 5 per category = 20 queries,
+hit@10 vs golden expectations): raw SearXNG JSON API (single call,
+brave engine) 0/20 hits vs SearchSpool deep CLI 13/20 (docs 4/5,
+packages 5/5, papers 3/5, github 1/5). Interpretation: in a window
+where the shared brave engine is empty, SearchSpool's official-API
+routes + planner variants carry the set; when brave is healthy the
+gap would narrow (earlier windows: searxng ok on sequential singles).
+Single-window, single-egress measurement — not a general ranking
+claim. Tavily/Exa/etc. MCP comparisons require paid keys (unavailable
+⚠) and were not run.
+
 ## Before/after protocol (for future changes)
 
 1. Record `git rev`, build flags, machine, backend, date.

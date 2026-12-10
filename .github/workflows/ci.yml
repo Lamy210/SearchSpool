@@ -16,7 +16,7 @@ jobs:
     name: fmt / clippy / test / audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -39,6 +39,22 @@ jobs:
       - name: Audit (locked)
         run: cargo audit --deny warnings
 
+  msrv:
+    name: MSRV (1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89
+      - name: Assert declared rust-version matches the job
+        run: |
+          v=$(cargo metadata --format-version=1 --no-deps | python3 -c "import sys,json; d=json.load(sys.stdin); print([p['rust_version'] for p in d['packages'] if p['name']=='searchspool'][0])")
+          echo "declared rust-version=$v"
+          test "$v" = "1.89"
+      - name: Check at MSRV (locked)
+        run: cargo check --locked --workspace --all-targets
+      - name: Check at MSRV with http feature (locked)
+        run: cargo check --locked --workspace --all-targets --features http
+
   build:
     name: Release builds
     runs-on: ${{ matrix.os }}
@@ -52,7 +68,7 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -63,3 +79,7 @@ jobs:
         run: cargo build --release --locked --features http --target ${{ matrix.target }}
       - name: Smoke --version
         run: ./target/${{ matrix.target }}/release/searchspool --version
+      - name: Smoke bench (executes on this arch)
+        run: |
+          set -o pipefail
+          ./target/${{ matrix.target }}/release/searchspool bench | grep -q "bench done"

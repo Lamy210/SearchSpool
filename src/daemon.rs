@@ -662,7 +662,6 @@ pub fn doctor_checks(cfg: &Config) -> Vec<DoctorCheck> {
                 .into(),
         )),
     }
-    }
     if cfg.allow_unofficial_scrape {
         any_backend = true;
         out.push(mk(

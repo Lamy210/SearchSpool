@@ -100,6 +100,13 @@ async fn start_mock() -> MockServer {
                     } else {
                         ("200 OK", "text/html", page_html())
                     }
+                } else if path.starts_with("/sitemap.xml") {
+                    (
+                        "200 OK",
+                        "application/xml",
+                        "<urlset><url><loc>https://example.com/sitemap-entry</loc></url></urlset>"
+                            .to_string(),
+                    )
                 } else if path.starts_with("/nocachepage")
                     || path.starts_with("/privatepage")
                     || path.starts_with("/mustrevpage")
@@ -1360,4 +1367,17 @@ async fn mojeek_sourced_entries_never_serve_stale() {
         .await
         .unwrap_err();
     assert!(!err2.contains("MergedHit"), "{err2}");
+}
+
+#[tokio::test]
+async fn web_fetch_accepts_xml_content() {
+    // Change 009: XML (sitemaps/Atom) is accepted text for web_fetch.
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let url = format!("{}/sitemap.xml", mock.base);
+    let out = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(out.text.contains("sitemap-entry"), "{}", out.text);
 }

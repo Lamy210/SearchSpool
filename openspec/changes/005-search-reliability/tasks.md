@@ -10,5 +10,5 @@
 - [x] FTS vs naive-scan profile in bigdb bench (OSS comparison note in research.md)
 - [x] Release workflow SHA-pinned actions; alpha gate table + CHANGELOG + version bump
 - [x] OpenCode live multi-session verification (manual, recorded honestly)
-- [ ] Live golden/load/task/bigdb reruns recorded in docs/benchmark.md
+- [x] Live golden/load/task/bigdb reruns recorded in docs/benchmark.md
 - [ ] Independent review round

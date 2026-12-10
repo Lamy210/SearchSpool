@@ -1533,3 +1533,113 @@ async fn prf_off_by_default_no_extra_fanout() {
         out.backend_trace
     );
 }
+
+/// Minimal SOCKS5 server for Tor success-path tests: records CONNECT
+/// targets (asserting domain-form ATYP=3 arrives — proof no local DNS
+/// resolution happened client-side), dials 127.0.0.1:<requested port>,
+/// relays bytes. Returns (port, recorded_targets).
+async fn spawn_fake_socks() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let seen = seen2.clone();
+            tokio::spawn(async move {
+                let mut head = [0u8; 2];
+                if sock.read_exact(&mut head).await.is_err() {
+                    return;
+                }
+                let nmethods = head[1] as usize;
+                let mut methods = vec![0u8; nmethods];
+                let _ = sock.read_exact(&mut methods).await;
+                let _ = sock.write_all(&[5, 0]).await;
+                let mut req = [0u8; 4];
+                if sock.read_exact(&mut req).await.is_err() {
+                    return;
+                }
+                let atyp = req[3];
+                let target_host: String;
+                if atyp == 3 {
+                    let mut lenb = [0u8; 1];
+                    if sock.read_exact(&mut lenb).await.is_err() {
+                        return;
+                    }
+                    let mut name = vec![0u8; lenb[0] as usize];
+                    if sock.read_exact(&mut name).await.is_err() {
+                        return;
+                    }
+                    target_host = String::from_utf8_lossy(&name).into_owned();
+                } else if atyp == 1 {
+                    let mut ip = [0u8; 4];
+                    if sock.read_exact(&mut ip).await.is_err() {
+                        return;
+                    }
+                    target_host = format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
+                } else {
+                    return;
+                }
+                let mut portb = [0u8; 2];
+                if sock.read_exact(&mut portb).await.is_err() {
+                    return;
+                }
+                let target_port = u16::from_be_bytes(portb);
+                seen.lock()
+                    .unwrap()
+                    .push(format!("atyp={atyp} {target_host}:{target_port}"));
+                // Dial loopback at requested port regardless of name
+                // (the name is what we assert on; routing is test-local).
+                let mut up = match tokio::net::TcpStream::connect(("127.0.0.1", target_port)).await
+                {
+                    Ok(s) => s,
+                    Err(_) => {
+                        let _ = sock.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                        return;
+                    }
+                };
+                let _ = sock.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).await;
+                let _ = tokio::io::copy_bidirectional(&mut sock, &mut up).await;
+            });
+        }
+    });
+    (port, seen)
+}
+
+#[tokio::test]
+async fn tor_success_path_via_fake_socks5h() {
+    // Success-path proof (change 016): a real SOCKS5H CONNECT with
+    // domain-form target (no local DNS), relayed to the mock HTTP
+    // server; robots fetch also traverses the proxy.
+    let mock = start_mock().await;
+    let mock_port: u16 = mock.base.rsplit(':').next().unwrap().parse().unwrap();
+    let (socks_port, seen) = spawn_fake_socks().await;
+    let cfg = Config {
+        tor_socks5h: Some(format!("socks5h://127.0.0.1:{socks_port}")),
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let url = format!("http://example.test:{mock_port}/page");
+    let out = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(out.text.contains("Tokio"), "{}", out.text);
+    assert!(
+        mock.page_hits.load(Ordering::SeqCst) >= 1,
+        "request must reach mock through the proxy"
+    );
+    let targets = seen.lock().unwrap().clone();
+    assert!(
+        targets
+            .iter()
+            .any(|t| t == "atyp=3 example.test:" || t.starts_with("atyp=3 example.test:")),
+        "CONNECT must arrive in domain form (no local DNS): {targets:?}"
+    );
+}

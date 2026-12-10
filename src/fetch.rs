@@ -442,6 +442,40 @@ pub fn decode_body(bytes: &[u8], content_type: &str) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Tor mode state (ADR-0015): external tor daemon via SOCKS5H only.
+#[derive(Debug, Clone)]
+pub enum TorState {
+    Disabled,
+    Enabled(String),
+    /// Configured but invalid — every fetch fails closed with a clear error.
+    Invalid,
+}
+
+/// Validate a Tor SOCKS proxy URL: `socks5h` scheme ONLY (remote DNS —
+/// `socks5://` resolves locally and leaks), loopback IP-literal host,
+/// explicit port, no credentials.
+pub fn tor_proxy_valid(addr: &str) -> bool {
+    let Ok(u) = Url::parse(addr) else {
+        return false;
+    };
+    if u.scheme() != "socks5h"
+        || u.port().is_none()
+        || !u.username().is_empty()
+        || u.password().is_some()
+    {
+        return false;
+    }
+    // NOTE: for non-special schemes the url crate reports IP literals
+    // as Host::Domain, so parse the host string explicitly.
+    let host_str = u.host_str().unwrap_or("");
+    let host_str = host_str.trim_start_matches('[').trim_end_matches(']');
+    match host_str.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.octets()[0] == 127,
+        Ok(IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => false,
+    }
+}
+
 pub struct Fetcher {
     cfg: Config,
     robots_cache: Mutex<HashMap<String, (RobotsRules, std::time::Instant, u64)>>,
@@ -455,6 +489,11 @@ pub struct Fetcher {
     robots_flight: RobotsFlightMap,
     /// Bounds ALL raw fetches (pages + robots) through this fetcher.
     sem: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Tor mode (ADR-0015): separate client + semaphore, never pooled
+    /// with clearnet clients, never falls back to direct connections.
+    tor: TorState,
+    tor_sem: std::sync::Arc<tokio::sync::Semaphore>,
+    tor_client: Mutex<Option<reqwest::Client>>,
 }
 
 impl Fetcher {
@@ -468,8 +507,16 @@ impl Fetcher {
     }
 
     pub fn new(cfg: Config) -> Self {
+        let tor = match &cfg.tor_socks5h {
+            None => TorState::Disabled,
+            Some(a) if tor_proxy_valid(a) => TorState::Enabled(a.clone()),
+            Some(_) => TorState::Invalid,
+        };
         Self {
             sem: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
+            tor_sem: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            tor_client: Mutex::new(None),
+            tor,
             cfg,
             robots_cache: Mutex::new(HashMap::new()),
             clients: Mutex::new(HashMap::new()),
@@ -585,6 +632,47 @@ impl Fetcher {
         Ok(pool.entry(key).or_insert(client).clone())
     }
 
+    /// "disabled" | "enabled" | "invalid" — for doctor/reporting.
+    pub fn tor_status(&self) -> &'static str {
+        match &self.tor {
+            TorState::Disabled => "disabled",
+            TorState::Enabled(_) => "enabled",
+            TorState::Invalid => "invalid",
+        }
+    }
+
+    fn tor_enabled(&self) -> bool {
+        matches!(self.tor, TorState::Enabled(_))
+    }
+
+    /// The one proxied client for Tor mode. `Proxy::all` covers http+https
+    /// and (per reqwest semantics) an explicit proxy disables the system
+    /// env-proxy matcher; `.no_proxy()` is deliberately NEVER called here
+    /// (it would disable our proxy too and fall back DIRECT — the exact
+    /// fail-open this mode exists to prevent). No `resolve()` pinning:
+    /// remote resolution is the point of socks5h.
+    fn tor_client(&self) -> Result<reqwest::Client, String> {
+        let mut slot = self.tor_client.lock().unwrap();
+        if let Some(c) = slot.as_ref() {
+            return Ok(c.clone());
+        }
+        let TorState::Enabled(addr) = &self.tor else {
+            return Err("tor not enabled".into());
+        };
+        let proxy = reqwest::Proxy::all(addr.as_str())
+            .map_err(|_| "tor proxy misconfigured".to_string())?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(self.cfg.fetch_timeout_secs))
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .proxy(proxy)
+            .gzip(true)
+            .build()
+            .map_err(|_| "http client build failed".to_string())?;
+        *slot = Some(client.clone());
+        Ok(client)
+    }
+
     /// Raw fetch with all SSRF/redirect/size guards, no robots check.
     pub async fn fetch_raw(&self, raw_url: &str, max_bytes: usize) -> Result<Fetched, String> {
         self.fetch_inner(raw_url, max_bytes, false, None, None, false)
@@ -607,6 +695,14 @@ impl Fetcher {
         validators: Option<&FetchValidators>,
         head_only: bool,
     ) -> Result<Fetched, String> {
+        // Tor fail-closed (ADR-0015): a misconfigured proxy refuses every
+        // fetch before any network activity; never fall back to direct.
+        if matches!(self.tor, TorState::Invalid) {
+            return Err(
+                "tor proxy misconfigured (SEARCHSPOOL_TOR_SOCKS5H must be socks5h://127.0.0.1:<port>)"
+                    .into(),
+            );
+        }
         let mut current = Url::parse(raw_url).map_err(|e| format!("invalid URL: {e}"))?;
         let mut prev_scheme = String::new();
         let deadline = deadline_override.unwrap_or_else(|| {
@@ -637,16 +733,31 @@ impl Fetcher {
             if std::time::Instant::now() >= deadline {
                 return Err("upstream timeout (overall fetch deadline)".into());
             }
-            let (host, addr) = self.resolve_and_pin(&current, deadline).await?;
+            // Tor mode: NO local DNS resolution or pinning (that would
+            // leak the target hostname locally and cannot work for
+            // .onion); the hostname goes to the SOCKS5H proxy resolver.
+            // Literal-IP validation already ran in validate_url above.
+            // Clearnet mode: full resolve-all + pin SSRF checks.
+            let client = if self.tor_enabled() {
+                self.tor_client()?
+            } else {
+                let (host, addr) = self.resolve_and_pin(&current, deadline).await?;
+                self.pooled_client(&host, addr)?
+            };
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
                 return Err("upstream timeout (overall fetch deadline)".into());
             }
-            let client = self.pooled_client(&host, addr)?;
-            // Bounded queue wait for a fetch slot (backpressure).
+            // Bounded queue wait for a fetch slot (backpressure); Tor
+            // fetches draw from their own smaller semaphore.
+            let sem = if self.tor_enabled() {
+                self.tor_sem.clone()
+            } else {
+                self.sem.clone()
+            };
             let _permit = tokio::time::timeout(
                 Duration::from_secs(self.cfg.queue_timeout_secs).min(remaining),
-                self.sem.clone().acquire_owned(),
+                sem.acquire_owned(),
             )
             .await
             .map_err(|_| "fetch queue full (backpressure): retry shortly".to_string())?
@@ -1018,6 +1129,24 @@ mod tests {
             "v4-mapped loopback"
         );
         assert!(is_blocked_ip("::ffff:10.0.0.1".parse().unwrap()));
+    }
+    #[test]
+    fn tor_proxy_validation_rules() {
+        assert!(tor_proxy_valid("socks5h://127.0.0.1:9050"));
+        assert!(tor_proxy_valid("socks5h://[::1]:9050"));
+        // Local-DNS scheme rejected (leaks hostnames).
+        assert!(!tor_proxy_valid("socks5://127.0.0.1:9050"));
+        // Hostnames would themselves need local resolution: rejected.
+        assert!(!tor_proxy_valid("socks5h://localhost:9050"));
+        assert!(!tor_proxy_valid("socks5h://tor-proxy.internal:9050"));
+        // Non-loopback rejected.
+        assert!(!tor_proxy_valid("socks5h://192.168.1.5:9050"));
+        assert!(!tor_proxy_valid("socks5h://8.8.8.8:9050"));
+        // Port required, credentials forbidden, garbage rejected.
+        assert!(!tor_proxy_valid("socks5h://127.0.0.1"));
+        assert!(!tor_proxy_valid("socks5h://user:pass@127.0.0.1:9050"));
+        assert!(!tor_proxy_valid("not a url"));
+        assert!(!tor_proxy_valid("http://127.0.0.1:9050"));
     }
     #[test]
     fn cache_control_directives_parsed() {

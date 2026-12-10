@@ -1381,3 +1381,48 @@ async fn web_fetch_accepts_xml_content() {
         .unwrap();
     assert!(out.text.contains("sitemap-entry"), "{}", out.text);
 }
+
+#[tokio::test]
+async fn tor_mode_fails_closed_never_direct() {
+    // ADR-0015: with Tor configured to a dead SOCKS port, fetching a
+    // URL that WOULD succeed directly must error (never fall back).
+    let mock = start_mock().await;
+    let cfg = Config {
+        tor_socks5h: Some("socks5h://127.0.0.1:59991".into()),
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let url = format!("{}/page", mock.base);
+    let err = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap_err();
+    // Fail-closed surfaces either as a transport error or as
+    // robots-unreachable (robots fetch also goes through Tor) — both
+    // are correct refusals; direct access would have SUCCEEDED instead.
+    assert!(
+        err.contains("upstream") || err.contains("tor") || err.contains("robots.txt unreachable"),
+        "expected fail-closed transport error, got: {err}"
+    );
+    assert_eq!(
+        mock.page_hits.load(Ordering::SeqCst),
+        0,
+        "must never connect directly"
+    );
+}
+
+#[tokio::test]
+async fn tor_invalid_config_refuses_all_fetches() {
+    let cfg = Config {
+        tor_socks5h: Some("socks5://127.0.0.1:9050".into()),
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let err = engine
+        .web_fetch("https://example.com/", None, Some(1000), None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("tor proxy misconfigured"), "{err}");
+}

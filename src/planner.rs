@@ -318,9 +318,84 @@ pub fn plan(query: &str, mode: Mode) -> Plan {
     }
 }
 
+/// RM3-lite pseudo-relevance feedback expansion (change 014):
+/// frequent non-stopword terms (excluding query terms) from the top
+/// preliminary hits, as a supplementary query string. None when fewer
+/// than 2 candidate terms — blind PRF on weak first passes drifts.
+pub fn prf_expansion(top: &[crate::model::SearchResult], query: &str) -> Option<String> {
+    const STOP: &[&str] = &[
+        "the", "and", "for", "with", "this", "that", "from", "your", "you", "are", "http", "https",
+        "www", "com", "org", "docs", "doc",
+    ];
+    let qterms: std::collections::HashSet<String> = query
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    let mut freq: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for r in top {
+        let hay = format!("{} {}", r.title, r.snippet).to_ascii_lowercase();
+        for tok in hay.split(|c: char| !c.is_alphanumeric()) {
+            if tok.chars().count() < 4
+                || tok.parse::<f64>().is_ok()
+                || STOP.contains(&tok)
+                || qterms.contains(tok)
+            {
+                continue;
+            }
+            *freq.entry(tok.to_string()).or_insert(0) += 1;
+        }
+    }
+    let mut terms: Vec<(usize, String)> = freq.into_iter().map(|(w, c)| (c, w)).collect();
+    terms.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let picked: Vec<String> = terms.into_iter().take(5).map(|(_, w)| w).collect();
+    if picked.len() < 2 {
+        return None;
+    }
+    Some(picked.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prf_expansion_terms() {
+        use crate::model::SearchResult;
+        let hits = vec![
+            SearchResult::new(
+                "https://a.example/1",
+                "Tokio runtime guide",
+                "async tasks scheduling executor runtime futures",
+                "searxng",
+            ),
+            SearchResult::new(
+                "https://b.example/2",
+                "Async runtime deep dive",
+                "scheduler tasks futures reactor runtime",
+                "searxng",
+            ),
+        ];
+        let exp = prf_expansion(&hits, "tokio async").expect("expansion terms");
+        let terms: Vec<&str> = exp.split(' ').collect();
+        assert!(terms.len() >= 2 && terms.len() <= 5, "{exp}");
+        assert!(
+            terms.iter().all(|t| *t != "tokio" && *t != "async"),
+            "query terms excluded: {exp}"
+        );
+        assert!(terms.iter().any(|t| [
+            "runtime",
+            "tasks",
+            "futures",
+            "scheduler",
+            "executor",
+            "reactor"
+        ]
+        .contains(t)));
+        // Too few candidate terms -> None (no blind drift).
+        let thin = vec![SearchResult::new("https://a.example/", "x", "y z", "s")];
+        assert_eq!(prf_expansion(&thin, "tokio async"), None);
+    }
     #[test]
     fn version_rules_context7_style() {
         assert_eq!(strong_version("Next.js 16 docs").as_deref(), Some("16"));

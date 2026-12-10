@@ -235,6 +235,10 @@ pub fn parse_golden(text: &str) -> Result<Vec<GoldenQuery>, String> {
 
 /// Hit if any result URL's host equals/ends-with an expected domain, or
 /// the URL contains any expected substring.
+pub fn golden_hit_one(url: &str, q: &GoldenQuery) -> bool {
+    golden_hit(std::slice::from_ref(&url.to_string()), q)
+}
+
 pub fn golden_hit(urls: &[String], q: &GoldenQuery) -> bool {
     // Expectations may be bare domains ("tokio.rs") or host+path prefixes
     // ("github.com/tokio-rs"). Bare domains match the URL host (or a
@@ -545,6 +549,7 @@ pub async fn run_bench(
         let mut by_cat: HashMap<String, CatAgg> = HashMap::new();
         let mut stale_total = 0u64;
         let mut uniq_domains_sum = 0u64;
+        let mut family_hits: HashMap<String, u64> = HashMap::new();
         let mut ver_total_all = 0u64;
         let mut backend_ok: HashMap<String, u64> = HashMap::new();
         let mut ver_hit = 0u64;
@@ -622,6 +627,15 @@ pub async fn run_bench(
                     if is_hit {
                         hits += 1;
                         by_cat.entry(cat.as_str().to_string()).or_default().hits += 1;
+                        // Family attribution: first matching result's
+                        // leading source token (change 014).
+                        if let Some(idx) = urls.iter().position(|u| golden_hit_one(u, q)) {
+                            if let Some(r) = out.results.get(idx) {
+                                let fam =
+                                    r.source.split('+').next().unwrap_or("unknown").to_string();
+                                *family_hits.entry(fam).or_insert(0) += 1;
+                            }
+                        }
                     }
                     if let Some(v) = &q.doc_version {
                         if version_match(&out.results, &urls, v) {
@@ -672,6 +686,15 @@ pub async fn run_bench(
             percentile(lat.clone(), 50.0),
             percentile(lat, 95.0),
             backend_summary.join(","),
+        );
+        let family_summary: Vec<String> = {
+            let mut v: Vec<(String, u64)> = family_hits.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            v.into_iter().map(|(k, c)| format!("{k}={c}")).collect()
+        };
+        println!(
+            "golden_family_hits: [{}] (first matching result's leading source token per hit query)",
+            family_summary.join(",")
         );
         // Per-category breakdown with the same denominators as the
         // headline numbers: ok/total, hit/ok, hit/total, versioned

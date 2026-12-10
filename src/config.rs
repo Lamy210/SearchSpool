@@ -16,6 +16,9 @@ pub struct Config {
     pub mojeek_api_key: Option<String>,
     /// Marginalia API key (env only; operator's own key, off unless set).
     pub marginalia_api_key: Option<String>,
+    /// Pseudo-relevance feedback extra fan-out (opt-in, default off;
+    /// Balanced/Deep/Research only). See change 014.
+    pub prf_enabled: bool,
     /// Tor SOCKS5H proxy URL (opt-in, default off). Only
     /// `socks5h://127.0.0.1:<port>` (loopback IP literal) is accepted —
     /// `socks5://` would resolve DNS locally and leak. When set, all
@@ -73,6 +76,7 @@ impl Default for Config {
             brave_api_key: None,
             enable_mwmbl: false,
             tor_socks5h: None,
+            prf_enabled: false,
             mwmbl_api_key: None,
             mojeek_api_key: None,
             marginalia_api_key: None,
@@ -166,6 +170,7 @@ impl std::fmt::Debug for Config {
                 &self.marginalia_api_key.as_ref().map(|_| "<redacted>"),
             )
             .field("enable_mwmbl", &self.enable_mwmbl)
+            .field("prf_enabled", &self.prf_enabled)
             .field(
                 "tor_socks5h",
                 &self.tor_socks5h.as_ref().map(|_| "<configured>"),
@@ -227,6 +232,7 @@ impl Config {
         c.marginalia_api_key = std::env::var("SEARCHSPOOL_MARGINALIA_API_KEY")
             .ok()
             .filter(|s| !s.trim().is_empty());
+        c.prf_enabled = env_flag("SEARCHSPOOL_PRF");
         c.tor_socks5h = std::env::var("SEARCHSPOOL_TOR_SOCKS5H")
             .ok()
             .filter(|s| !s.trim().is_empty());

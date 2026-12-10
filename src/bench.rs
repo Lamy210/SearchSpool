@@ -299,6 +299,7 @@ pub fn version_match(
     }) || resolved_urls.iter().any(|u| contains_version(u, version))
 }
 
+#[allow(clippy::too_many_arguments)] // bench-section flags orchestration
 pub async fn run_bench(
     engine: std::sync::Arc<Engine>,
     live_search: Option<&str>,
@@ -307,6 +308,7 @@ pub async fn run_bench(
     load_agents: Option<usize>,
     bigdb_mb: Option<u64>,
     task_query: Option<&str>,
+    fts_compare: bool,
 ) -> anyhow::Result<()> {
     println!("SearchSpool bench (offline sections deterministic; --golden/--load-agents/--task/--live-search hit the network)");
     println!("backends: {:?}", engine.backend_names());
@@ -826,6 +828,155 @@ pub async fn run_bench(
             );
         }
         drop(big);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 6e2) FTS tokenizer comparison (change 013): trigram (shipped,
+    // chunked) vs unicode61 vs naive decompress-scan on ONE identical
+    // mixed en/ja corpus. Lindera (dictionary size) and Tantivy (dep
+    // churn/MSRV) documented in research.md — not PoC'd here.
+    if fts_compare {
+        let dir = std::env::temp_dir().join(format!("searchspool-fts-cmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg2 = engine.cfg.clone();
+        cfg2.cache_dir = dir.clone();
+        let fts_eng = crate::engine::Engine::build(cfg2)?;
+        // Deterministic corpus: 300 EN + 300 JA pages.
+        let en_topics = [
+            "async runtime scheduling tasks futures executor",
+            "http server routing handlers middleware request context",
+            "database indexing query optimization transactions",
+            "machine learning model training gradients inference",
+            "distributed consensus replication leader election",
+            "container orchestration pods scheduling networking",
+            "authentication tokens sessions authorization oauth2",
+            "serialization formats schemas version compatibility",
+            "caching strategies eviction ttl cache coherence",
+            "error handling retries backoff circuit breaker",
+        ];
+        // NOTE: natural Japanese prose has no spaces — unicode61 then
+        // tokenizes whole sentences as single tokens and substring
+        // queries miss, while trigram still matches. (Spaced variant
+        // would flatter unicode61 unrealistically.)
+        let ja_topics = [
+            "非同期ランタイムのスケジューリングとタスク実行",
+            "並行処理におけるスレッドプールと競合状態のロック",
+            "データベースのインデックスとクエリ最適化トランザクション",
+            "機械学習モデルの学習と推論の最適化手法",
+            "分散合意におけるレプリケーションとリーダー選出",
+            "認証トークンとセッション管理および認可の仕組み",
+            "キャッシング戦略と有効期限によるキャッシュコヒーレンス",
+            "データの直列化フォーマットとスキーマのバージョン互換性",
+            "エラー処理におけるリトライとバックオフとサーキットブレーカー",
+            "コンテナオーケストレーションとポッドのスケジューリング",
+        ];
+        let mut corpus: Vec<(String, String, String)> = Vec::new();
+        let t_build = Instant::now();
+        for i in 0..300 {
+            let topic = en_topics[i % en_topics.len()];
+            let body = format!("{topic}. {topic}. {topic} detailed explanation with examples and edge cases. Quality notes and migration guidance for practitioners using this subsystem in production.")
+                .repeat(6);
+            let url = format!("https://example.com/en/{i}");
+            corpus.push((url.clone(), format!("English topic {i}"), body));
+        }
+        for i in 0..300 {
+            let topic = ja_topics[i % ja_topics.len()];
+            let body =
+                format!("{topic}。{topic}。詳細な解説と実践例、移行ガイドラインを含みます。")
+                    .repeat(6);
+            let url = format!("https://example.com/ja/{i}");
+            corpus.push((url.clone(), format!("日本語トピック {i}"), body));
+        }
+        for (url, title, body) in &corpus {
+            let canon = crate::urlutil::fetch_key(url);
+            fts_eng
+                .cache()
+                .put_page(url, &canon, title, body, body.as_bytes(), 3600);
+        }
+        let trigram_build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
+        let trigram_db_bytes = fts_eng.cache().stats().db_bytes;
+        // unicode61 temp DB (whole-page rows; tokenizer-only comparison).
+        let u_path = dir.join("unicode61.db");
+        let u_conn = rusqlite::Connection::open(&u_path)?;
+        u_conn.execute("CREATE VIRTUAL TABLE fts_u USING fts5(canonical UNINDEXED, title, text, tokenize='unicode61')", [])?;
+        let t_u = Instant::now();
+        for (url, title, body) in &corpus {
+            let canon = crate::urlutil::fetch_key(url);
+            u_conn.execute(
+                "INSERT INTO fts_u(canonical,title,text) VALUES(?1,?2,?3)",
+                rusqlite::params![canon, title, body],
+            )?;
+        }
+        let unicode_build_ms = t_u.elapsed().as_secs_f64() * 1000.0;
+        let unicode_db_bytes = std::fs::metadata(&u_path).map(|m| m.len()).unwrap_or(0);
+        let query_expr = |terms: &[&str]| -> String {
+            terms
+                .iter()
+                .map(|t| format!("\"{}\"", t.replace('"', "")))
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        };
+        let run_u = |expr: &str, limit: usize| -> Vec<String> {
+            let mut stmt = match u_conn.prepare("SELECT canonical FROM fts_u WHERE fts_u MATCH ?1 ORDER BY bm25(fts_u, 0.0, 2.0, 1.0) LIMIT ?2") {
+                Ok(s) => s,
+                Err(_) => return vec![],
+            };
+            let rows = stmt.query_map(rusqlite::params![expr, limit as i64], |r| {
+                r.get::<_, String>(0)
+            });
+            match rows {
+                Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+                Err(_) => vec![],
+            }
+        };
+        let cases: Vec<(&str, &str, Vec<&str>)> = vec![
+            ("en-words", "async runtime", vec!["async", "runtime"]),
+            ("ja-substring", "非同期ランタイム", vec!["非同期ランタイム"]),
+            ("ja-word", "並行処理", vec!["並行処理"]),
+        ];
+        for (label, query, terms) in &cases {
+            // trigram (shipped, chunked)
+            let (mut tt, mut th) = (Vec::new(), 0usize);
+            for _ in 0..9 {
+                let t0 = Instant::now();
+                let hits = fts_eng.cache().search_pages(query, 10);
+                tt.push(t0.elapsed().as_secs_f64() * 1000.0);
+                th = hits.len();
+            }
+            tt.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            // unicode61
+            let expr = query_expr(terms);
+            let (mut ut, mut uh) = (Vec::new(), 0usize);
+            for _ in 0..9 {
+                let t0 = Instant::now();
+                let hits = run_u(&expr, 10);
+                ut.push(t0.elapsed().as_secs_f64() * 1000.0);
+                uh = hits.len();
+            }
+            ut.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            // naive decompress-scan (all terms as substrings)
+            let t0 = Instant::now();
+            let mut nh = 0usize;
+            for canon in fts_eng.cache().all_canonicals() {
+                if let Some(pg) = fts_eng.cache().get_page(&canon) {
+                    let hay = pg.text.to_lowercase();
+                    if terms.iter().all(|t| hay.contains(&t.to_lowercase())) {
+                        nh += 1;
+                    }
+                }
+            }
+            let naive_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "fts_compare {} query={:?}: trigram_hits={} trigram_p50_ms={:.3} unicode61_hits={} unicode61_p50_ms={:.3} naive_hits={} naive_ms={:.3}",
+                label, query, th, tt[tt.len() / 2], uh, ut[ut.len() / 2], nh, naive_ms
+            );
+        }
+        println!(
+            "fts_compare build: pages={} trigram_build_ms={:.1} trigram_db_bytes={} unicode61_build_ms={:.1} unicode61_db_bytes={} (trigram build includes page storage+zstd; unicode61 insert-only; db_bytes are whole-DB file sizes)",
+            corpus.len(), trigram_build_ms, trigram_db_bytes, unicode_build_ms, unicode_db_bytes
+        );
+        drop(u_conn);
+        drop(fts_eng);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

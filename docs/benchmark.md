@@ -308,6 +308,32 @@ Change 012 live smoke (2026-12-11): deep packages search
 indexing verified at unit level (packing/CJK/cap/dedup); corpus-level
 quality delta unmeasured (fixture direction only).
 
+Change 013 FTS tokenizer comparison (`bench --fts-compare`, 600-page
+mixed en/ja corpus, identical for all three; trigram is the shipped
+chunked index, unicode61 whole-page rows in a temp DB, naive =
+decompress+substring scan):
+
+```
+fts_compare en-words query="async runtime": trigram_hits=10 trigram_p50_ms=0.401 unicode61_hits=10 unicode61_p50_ms=0.139 naive_hits=30 naive_ms=2.445
+fts_compare ja-substring query="非同期ランタイム": trigram_hits=10 trigram_p50_ms=0.282 unicode61_hits=0 unicode61_p50_ms=0.036 naive_hits=30 naive_ms=2.236
+fts_compare ja-word query="並行処理": trigram_hits=10 trigram_p50_ms=0.130 unicode61_hits=0 unicode61_p50_ms=0.035 naive_hits=30 naive_ms=2.220
+fts_compare build: pages=600 trigram_build_ms=246.6 trigram_db_bytes=2924544 unicode61_build_ms=389.2 unicode61_db_bytes=1392640
+```
+
+Findings: unicode61 is faster per query where it works (EN), but
+returns ZERO hits for unspaced Japanese substring/word queries
+(whole sentences tokenize as single tokens) — disqualifying for ja.
+Trigram matches everywhere at ~2-3x unicode61 query cost. Naive scan
+is slowest per query here and unranked. Caveats: FTS hit counts are
+LIMIT-10-capped OR-semantics while naive counts are uncapped
+AND-semantics (not comparable as recall); db_bytes compare a
+whole-cache DB (pages+zstd+FTS) against a temp FTS-only file; naive
+latency here is L1-warm (pages just inserted), understating cold
+decompress cost (conservative for the FTS claim). Decision: NO
+tokenizer change; trigram (ADR-0003) stands, now measured. Lindera
+(dictionary size) and Tantivy (dep churn/MSRV) remain research-only
+rejects, unmeasured ⚠.
+
 ## Before/after protocol (for future changes)
 
 1. Record `git rev`, build flags, machine, backend, date.

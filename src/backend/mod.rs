@@ -1,9 +1,13 @@
+pub mod arxiv;
 pub mod brave;
 pub mod crates;
 pub mod ddg;
 pub mod github;
 pub mod hex;
+pub mod llmstxt;
 pub mod npm;
+pub mod openalex;
+pub mod openapi;
 pub mod osv;
 pub mod pypi;
 pub mod searxng;
@@ -28,6 +32,7 @@ pub enum BackendError {
     DisabledFormat,
     Auth,
     Timeout,
+    CircuitOpen,
     Parse(String),
     Transport(String),
     Empty,
@@ -41,6 +46,7 @@ impl BackendError {
             BackendError::DisabledFormat => "format_disabled",
             BackendError::Auth => "auth_failed",
             BackendError::Timeout => "timeout",
+            BackendError::CircuitOpen => "circuit_open",
             BackendError::Parse(_) => "parse_error",
             BackendError::Transport(_) => "transport_error",
             BackendError::Empty => "empty",
@@ -60,6 +66,9 @@ impl BackendError {
             }
             BackendError::Auth => "upstream authentication failed (check API key)".into(),
             BackendError::Timeout => "upstream timed out".into(),
+            BackendError::CircuitOpen => {
+                "provider temporarily unavailable (circuit breaker open)".into()
+            }
             BackendError::Parse(m) => format!("upstream parse error: {m}"),
             BackendError::Transport(m) => format!("upstream transport error: {m}"),
             BackendError::Empty => "empty response".into(),
@@ -154,6 +163,83 @@ pub fn status_error(status: reqwest::StatusCode, retry_after: Option<&str>) -> B
         },
         _ => BackendError::Transport(format!("HTTP {}", status.as_u16())),
     }
+}
+
+/// Extract an origin (scheme://host[:port]) from a query token that is a
+/// URL or a bare host/domain (docs-category backends: llms.txt / OpenAPI
+/// discovery need a concrete target host). Returns None when the query
+/// names no host — those backends then report Empty instead of guessing.
+/// The returned URL is a fetch TARGET only: every actual fetch still goes
+/// through the SSRF-guarded Fetcher (docs/security.md).
+pub fn extract_origin_from_query(query: &str) -> Option<url::Url> {
+    const FILE_EXTS: &[&str] = &[".json", ".yaml", ".yml", ".txt", ".md", ".html", ".htm"];
+    for raw in query.split_whitespace() {
+        let tok = raw.trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
+            )
+        });
+        if tok.is_empty() {
+            continue;
+        }
+        // Full URL token.
+        if let Ok(u) = url::Url::parse(tok) {
+            if (u.scheme() == "http" || u.scheme() == "https") && u.host_str().is_some() {
+                let mut origin = u.clone();
+                // Origin only: no userinfo (credentials must never ride
+                // along as a fetch target), path, query or fragment.
+                let _ = origin.set_username("");
+                let _ = origin.set_password(None);
+                origin.set_path("");
+                origin.set_query(None);
+                origin.set_fragment(None);
+                return Some(origin);
+            }
+        }
+        // Bare host/domain token (optionally with port and/or path).
+        let hostpath = tok.trim_end_matches('/');
+        let hostpart = hostpath.split('/').next().unwrap_or("");
+        // Strip a numeric :port suffix for the host-shape checks (the
+        // port itself stays in `hostpath` for URL construction below).
+        let hostonly = match hostpart.rsplit_once(':') {
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && h.contains('.') => h,
+            _ => hostpart,
+        };
+        let low = hostonly.to_ascii_lowercase();
+        if FILE_EXTS.iter().any(|e| low.ends_with(e)) {
+            continue;
+        }
+        if crate::rank::query_version(&low).is_some() {
+            continue;
+        }
+        let valid_host = hostonly.contains('.')
+            && hostonly
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
+            && hostonly
+                .rsplit('.')
+                .next()
+                .map(|tld| {
+                    tld.len() >= 2
+                        && tld
+                            .chars()
+                            .all(|c| c.is_ascii_alphabetic() || c.is_ascii_digit())
+                })
+                .unwrap_or(false)
+            && !hostonly.starts_with('.')
+            && !hostonly.contains("..");
+        if valid_host {
+            // Origin = scheme://host[:port] only (hostpart carries the
+            // optional port); any path in the token is dropped so
+            // `/llms.txt` appends at the root, not after the path.
+            if let Ok(mut u) = url::Url::parse(&format!("https://{hostpart}")) {
+                u.set_path("");
+                return Some(u);
+            }
+        }
+    }
+    None
 }
 
 /// A pluggable search backend returning a normalized ranked list.

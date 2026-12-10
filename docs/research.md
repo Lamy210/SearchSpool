@@ -199,3 +199,50 @@ Sigstore flow). Publishing via `gh` CLI in a single publisher job
 holding contents:write — deferred). MSRV: dedicated toolchain job
 rather than cargo-msrv in CI (verified locally at 1.89 — rusqlite
 0.43/uuid 1.29 declare 1.89).
+
+## FTS profiling vs naive scan (2026-12-11, change 005)
+
+Local cache search uses SQLite FTS5 (trigram tokenizer, BM25) inside the
+same rusqlite-bundled store as the cache — no Tantivy/second index.
+Alternatives considered: Tantivy (standalone BM25 index; rejected for
+0.x churn + binary size, see MCP/Rust section above), Meilisearch /
+Typesense sidecars (extra service process — violates single-binary),
+naive decompress-and-scan (no index maintenance, but O(corpus) per
+query with zstd decompression of every page).
+
+Measured locally with `bench --bigdb <MB>`: the runner now prints an
+`fts_profile` line comparing FTS5 lookup (median of 5) against a naive
+decompress+substring scan of every cached page on the identical corpus
+(`cache.all_canonicals()`), with hit counts for both. Numbers are
+recorded in docs/benchmark.md per run — upstream/OSS numbers are never
+quoted as local results (AGENTS.md rule 5). Revisit Tantivy only if the
+naive baseline or FTS5 p50 at 100MB misses the docs/performance.md
+targets.
+
+## Search-engine landscape update (2026-12-10, change-005 follow-up research)
+
+Keyless/permitted web backends, verified against primary docs:
+
+| Backend | Endpoint | Auth/limits | Index | Licence/terms caveat |
+|---|---|---|---|---|
+| Mwmbl v2 | `GET https://api.mwmbl.org/api/v2/search/?q=` | anonymous 1,000 req/mo + 1 req/s per IP; free key 2,000/mo 5 req/s (key transport header-vs-param ⚠ verify) | own volunteer index (+ optional wikipedia/google-suggested sources — avoid combined-search) | code AGPL-3.0; result caching terms ⚠ check developer.mwmbl.org/terms before persistent caching |
+| Marginalia v2 | `GET https://api2.marginalia-search.com/search?query=&count=` | test key `public`; free email key (non-commercial); numeric limits ⚠ unpublished | own crawler ("small web" bias), slow freshness | result data CC-BY-NC-SA 4.0 on free keys — legal review needed before redistributing snippets via MCP |
+| Mojeek (keyed) | `GET https://api.mojeek.com/search?q=&fmt=json` ⚠ host discrepancy vs docs page | £2/1k Startup 5qps ≤10 results, card for trial; Business £3/1k indefinite storage | own index (>9B pages self-reported ⚠) | Startup cache ≤1h; Business storage rights |
+| Brave (keyed, existing) | existing backend | $5/1k, $5/mo credit w/ card | own index, JP via country=JP | transient-storage-only ToS conflicts with persistent cache ⚠ revisit |
+
+Dead ends (verified 2026-12-10): Google Programmable Search closed to new customers (discontinued 2027-01-01; caching/mixing barred); Bing Web Search API retired 2025-08-11; Startpage has no own index (Google+Bing syndication) and no API; Qwant no current official API; DDG Instant Answer API is not web search and html/lite scraping fails our no-evasion constraint (2026 anomaly challenges). YaCy needs a JVM peer (breaks single-binary) — power-user localhost only. Common Crawl CDX answers URL-capture lookups, not keyword queries — usable only as known-URL archive enrichment. Yandex/Baidu keyed+paid (XML-in-base64 / CN account) — not defaults. Japanese quality of every keyless candidate is ⚠ unverified (none claims JP strength).
+
+Adoption order: Mwmbl (anonymous, self-throttled ≤1req/s, supplementary) → Marginalia (only after licence decision on CC-BY-NC-SA) → Mojeek keyed opt-in. Full source list in the research notes of this change (official docs/pricing/ToS pages accessed 2026-12-10).
+
+## Competitor techniques (2026-12-10)
+
+Adoptable patterns (no code copied; Firecrawl AGPL-3.0, Crawl4AI/OpenSERP runtimes incompatible):
+query-guided highlights/chunks as content view (Exa contents, Tavily chunks) — our extract already does relevance extraction; FTS5 `bm25(pages_fts, w_title, w_text)` per-column weights (BM25F) — cheapest ranking win, sweep on golden; Context7 version rules (adjacent-to-product = strong pin, bare number weak, migration construction suppresses) + served-version reporting; freshness cues → per-intent max-age/timelimit mapping (Tavily separates time_range from max_age_hours); weighted + index-family-capped RRF with intent-dependent MMR λ, validated by golden ablation (Elastic RRF equal-weight is the baseline; multimodal weighted-RRF transfer ⚠); rule-based supplementary subquery variants in deep mode, original query always retained, cap 3 (Parallel/GPT-Researcher shape without LLM); sitemap-first site map with path regex + errors-vs-data accounting (Firecrawl pattern); static acronym/operator expansion tables.
+
+Rejected/deferred with reasons: Jina Reader as default (Terms §4.5(iii) competing-service + §4.5(iv) anti-scraping clauses, CC-BY-NC models); SPLADE/ColBERT in-core (needs own corpus/index — incompatible with ≤256MB RSS + remote backends); LLM synthesis/planners (Tavily include_answer, GPTR planner, Parallel Task API); local cross-encoder reranker deferred as opt-in experiment (tract + qint8 MiniLM-L6 23.2MB verified size, Apache-2.0; tract MSRV ≥1.91 ⚠ conflicts our 1.89 floor today — revisit when MSRV rises; fastembed-rs pins ort rc + downloads binaries/models by default).
+
+## Tor transport (2026-12-10)
+
+Verdict: external tor daemon + `socks5h://` (remote DNS) first, fail-closed, off by default; arti-client as gated PoC only (MSRV 1.92 > our 1.89, pre-1.0 API churn, possible `exit(1)` on obsolete consensus, ~40 direct deps); embedded C tor deferred (per-arch bundles + supervision breaks single-binary).
+Critical verified semantics: reqwest maps `socks5://`→local DNS (leaks .onion label to local resolver) vs `socks5h://`→proxy DNS — only socks5h acceptable. SSRF IP-pinning and socks5h are mutually exclusive (resolve() overrides bind the local path only); reqwest falls back to DIRECT connections when no proxy intercepts, so Tor mode needs `Proxy::all` + env-proxy scrubbing + pre-validation, never `.no_proxy()`/custom-None.
+Onion search: Ahmia has no official API; ToS prohibits scraping without permission and robots disallows /search/ — do NOT ship an automated Ahmia backend by default (user-initiated opt-in queries only, permission-first). Alternatives (OnionLand/Tor66) have comparable or unverified terms.

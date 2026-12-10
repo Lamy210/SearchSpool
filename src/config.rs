@@ -5,6 +5,9 @@ pub struct Config {
     /// User-operated SearXNG instance base URLs (JSON format must be enabled
     /// server-side). Never default to a guessed public instance.
     pub searxng_urls: Vec<String>,
+    /// GitHub API base override (GHES mirrors / tests); default
+    /// `https://api.github.com`. Included in the provider fingerprint.
+    pub github_api_base: Option<String>,
     pub brave_api_key: Option<String>,
     /// Unofficial DuckDuckGo HTML scraping. Off by default: ToS-grey and
     /// frequently blocked (202/403/CAPTCHA). Serialized when enabled.
@@ -51,6 +54,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             searxng_urls: vec![],
+            github_api_base: None,
             brave_api_key: None,
             allow_unofficial_scrape: false,
             disable_category_backends: false,
@@ -161,6 +165,9 @@ impl Config {
     pub fn from_env() -> Self {
         let mut c = Config::default();
         c.searxng_urls = env_list("SEARCHSPOOL_SEARXNG_URL");
+        c.github_api_base = std::env::var("SEARCHSPOOL_GITHUB_API_BASE")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
         c.brave_api_key = std::env::var("SEARCHSPOOL_BRAVE_API_KEY")
             .ok()
             .filter(|s| !s.trim().is_empty())

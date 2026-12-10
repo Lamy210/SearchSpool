@@ -52,7 +52,21 @@ async fn start_mock() -> MockServer {
                     .and_then(|l| l.split_whitespace().nth(1))
                     .unwrap_or("/")
                     .to_string();
-                let (status, ctype, body): (&str, &str, String) = if path.starts_with("/search") {
+                let (status, ctype, body): (&str, &str, String) = if path
+                    .starts_with("/search/repositories")
+                {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"items":[{"html_url":"https://github.com/tokio-rs/tokio","full_name":"tokio-rs/tokio","description":"A runtime for asynchronous Rust"}]}"#.to_string(),
+                    )
+                } else if path.starts_with("/emptysearch") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"results":[]}"#.to_string(),
+                    )
+                } else if path.starts_with("/search") {
                     hits.fetch_add(1, Ordering::SeqCst);
                     ("200 OK", "application/json", r#"{"results":[
                         {"url":"https://example.com/tokio","title":"Tokio runtime","content":"Tokio async runtime documentation and guides","publishedDate":"2026-01-15"},
@@ -86,9 +100,26 @@ async fn start_mock() -> MockServer {
                     } else {
                         ("200 OK", "text/html", page_html())
                     }
+                } else if path.starts_with("/nocachepage")
+                    || path.starts_with("/privatepage")
+                    || path.starts_with("/mustrevpage")
+                {
+                    ("200 OK", "text/html", page_html())
                 } else if path.starts_with("/nostore") {
                     nhits.fetch_add(1, Ordering::SeqCst);
                     ("200 OK", "text/html", page_html())
+                } else if path.starts_with("/llms.txt") {
+                    (
+                        "200 OK",
+                        "text/plain",
+                        "# Mock Docs\n\n- [Tokio runtime guide](/guide/tokio): Tokio async runtime guide\n- [Other page](/other): unrelated content\n".to_string(),
+                    )
+                } else if path.starts_with("/openapi.json") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"info":{"title":"Mock API"},"paths":{"/tokio/items":{"get":{"summary":"List tokio items"}}}}"#.to_string(),
+                    )
                 } else if path.starts_with("/robots.txt") {
                     rhits.fetch_add(1, Ordering::SeqCst);
                     (
@@ -112,6 +143,12 @@ async fn start_mock() -> MockServer {
                     "ETag: \"v1\"\r\nCache-Control: max-age=3600\r\n"
                 } else if path.starts_with("/nostore") {
                     "Cache-Control: no-store\r\n"
+                } else if path.starts_with("/nocachepage") {
+                    "Cache-Control: no-cache\r\n"
+                } else if path.starts_with("/privatepage") {
+                    "Cache-Control: private, max-age=3600\r\n"
+                } else if path.starts_with("/mustrevpage") {
+                    "Cache-Control: max-age=3600, must-revalidate\r\n"
                 } else {
                     ""
                 };
@@ -323,6 +360,7 @@ async fn conditional_get_revalidates_expired_cache() {
         provider: "web_fetch",
         policy_fp: &fp,
         vary: None,
+        must_revalidate: false,
     });
     let out = engine
         .web_fetch(&url, None, Some(1000), None)
@@ -558,6 +596,7 @@ async fn policy_mismatched_cache_rows_are_never_served() {
         provider: "web_fetch",
         policy_fp: "bogus-policy-from-lax-era",
         vary: None,
+        must_revalidate: false,
     });
     let out = engine
         .web_fetch(&url, None, Some(1000), None)
@@ -608,6 +647,7 @@ async fn search_cache_and_fts_respect_policy_change_same_db() {
             provider: "web_fetch",
             policy_fp: &fp_a,
             vary: None,
+            must_revalidate: false,
         });
         let out = engine
             .web_search(
@@ -715,6 +755,7 @@ async fn no_store_on_304_purges_cached_copy() {
         provider: "web_fetch",
         policy_fp: &fp,
         vary: None,
+        must_revalidate: false,
     });
     let err = engine
         .web_fetch(&url, None, Some(1000), None)
@@ -825,4 +866,298 @@ async fn resolve_url_follows_redirects_with_head() {
         .await
         .unwrap();
     assert!(fin_self.ends_with("/page"), "final: {fin_self}");
+}
+
+#[tokio::test]
+async fn circuit_breaker_opens_after_consecutive_failures() {
+    // Closed-port SearXNG: 3 failures open the breaker; the 4th fast-mode
+    // search must fail fast with circuit_open in the trace (no network wait).
+    let cfg = Config {
+        searxng_urls: vec!["http://127.0.0.1:59997".into()],
+        backend_timeout_fast_ms: 300,
+        search_overall_fast_ms: 1500,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    for i in 0..3 {
+        let err = engine
+            .web_search(
+                &format!("breaker probe query {i}"),
+                Some(5),
+                Category::General,
+                None,
+                Mode::Fast,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("search failed"), "{err}");
+    }
+    let t0 = std::time::Instant::now();
+    let err = engine
+        .web_search(
+            "breaker probe query final",
+            Some(5),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("circuit_open") || err.contains("circuit breaker"),
+        "expected circuit_open, got: {err}"
+    );
+    assert!(
+        t0.elapsed() < std::time::Duration::from_millis(900),
+        "breaker-open call should fail fast: {:?}",
+        t0.elapsed()
+    );
+    let snap = engine.breaker_snapshots(false);
+    assert!(snap.iter().any(|b| b.state == "open"), "{snap:?}");
+}
+
+#[tokio::test]
+async fn stale_if_error_serves_expired_search_and_fetch() {
+    // Search: expired entry under the same key is served (marked) when
+    // the live backend is unreachable.
+    let cfg = Config {
+        searxng_urls: vec!["http://127.0.0.1:59996".into()],
+        backend_timeout_fast_ms: 300,
+        search_overall_fast_ms: 1500,
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let key = engine.cache_key("tokio async", "", Category::General, 8, Mode::Fast, None);
+    engine.cache().put_search(
+        &key,
+        &[searchspool::model::SearchResult::new(
+            "https://example.com/stale",
+            "StaleTokio",
+            "stale snippet text",
+            "searxng",
+        )],
+        -3600,
+    );
+    let out = engine
+        .web_search(
+            "tokio async",
+            Some(8),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(out.text.contains("StaleTokio"), "{}", out.text);
+    assert!(out.text.contains("stale-if-error"), "{}", out.text);
+    assert!(out.cache_hit);
+
+    // Fetch: expired page + dead origin -> stale copy served, marked.
+    let url = "http://127.0.0.1:59996/stale-page";
+    let canon = searchspool::urlutil::fetch_key(url);
+    let fp = searchspool::cache::policy_fingerprint(&engine.cfg);
+    engine.cache().put_page_full(&searchspool::cache::PagePut {
+        url,
+        canonical: &canon,
+        title: "StalePage",
+        text: "STALEFETCHBODY tokio runtime text here",
+        raw: b"seed",
+        ttl_secs: -3600,
+        etag: None,
+        last_modified: None,
+        provider: "web_fetch",
+        policy_fp: &fp,
+        vary: None,
+        must_revalidate: false,
+    });
+    let out = engine.web_fetch(url, None, Some(1000), None).await.unwrap();
+    assert!(out.text.contains("STALEFETCHBODY"), "{}", out.text);
+    assert!(out.text.contains("stale-if-error"), "{}", out.text);
+    assert!(out.from_cache);
+}
+
+#[tokio::test]
+async fn deep_docs_backends_via_mock_llms_and_openapi() {
+    let mock = start_mock().await;
+    // No web backends: deep docs must be served by llms-txt/openapi only.
+    let mut cfg = test_cfg(&mock);
+    cfg.searxng_urls = Vec::new();
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let q = format!("tokio {}", mock.base);
+    let out = engine
+        .web_search(&q, Some(8), Category::Docs, None, Mode::Deep, None, None)
+        .await
+        .unwrap();
+    assert!(out.text.contains("Tokio runtime guide"), "{}", out.text);
+    assert!(out.text.contains("/guide/tokio"), "{}", out.text);
+    assert!(
+        out.backend_trace.iter().any(|t| t.starts_with("llms-txt:")),
+        "{:?}",
+        out.backend_trace
+    );
+    assert!(
+        out.backend_trace.iter().any(|t| t.starts_with("openapi:")),
+        "{:?}",
+        out.backend_trace
+    );
+    assert!(out.text.contains("/tokio/items"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn explicit_robots_disallow_never_serves_stale() {
+    let mock = start_mock().await;
+    let cfg = test_cfg(&mock);
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    // Seed an expired, same-policy page for a robots-disallowed path.
+    let url = format!("{}/blocked", mock.base);
+    let canon = searchspool::urlutil::fetch_key(&url);
+    let fp = searchspool::cache::policy_fingerprint(&engine.cfg);
+    engine.cache().put_page_full(&searchspool::cache::PagePut {
+        url: &url,
+        canonical: &canon,
+        title: "BlockedPage",
+        text: "BLOCKEDBODY should never be served stale here",
+        raw: b"seed",
+        ttl_secs: -3600,
+        etag: None,
+        last_modified: None,
+        provider: "web_fetch",
+        policy_fp: &fp,
+        vary: None,
+        must_revalidate: false,
+    });
+    let err = engine
+        .web_fetch(&url, None, Some(1000), None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("robots"), "{err}");
+    assert!(!err.contains("BLOCKEDBODY"), "{err}");
+}
+
+#[tokio::test]
+async fn fast_github_falls_back_to_official_api_when_web_empty() {
+    // Review M3: fast-mode official-API priority fallback (ADR-0014).
+    // Web backend returns zero results; the GitHub official API backend
+    // (pointed at the mock via github_api_base) must carry the query.
+    let mock = start_mock().await;
+    let cfg = Config {
+        searxng_urls: vec![format!("{}/emptysearch", mock.base)],
+        github_api_base: Some(mock.base.clone()),
+        backend_timeout_fast_ms: 1000,
+        search_overall_fast_ms: 3000,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let out = engine
+        .web_search(
+            "tokio-rs tokio repository",
+            Some(5),
+            Category::Github,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        out.text.contains("github.com/tokio-rs/tokio"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.backend_trace
+            .iter()
+            .any(|t| t.starts_with("github-api:ok")),
+        "{:?}",
+        out.backend_trace
+    );
+}
+
+#[tokio::test]
+async fn must_revalidate_and_vary_star_never_serve_stale() {
+    // Lane A: persisted reuse constraints are hard exclusions from
+    // stale-if-error, even when the error is transient (dead origin).
+    let cfg = Config {
+        searxng_urls: vec!["http://127.0.0.1:59995".into()],
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let fp = searchspool::cache::policy_fingerprint(&engine.cfg);
+    for (path, mr, vary) in [("/mr-page", true, None), ("/vary-star", false, Some("*"))] {
+        let url = format!("http://127.0.0.1:59995{path}");
+        let canon = searchspool::urlutil::fetch_key(&url);
+        engine.cache().put_page_full(&searchspool::cache::PagePut {
+            url: &url,
+            canonical: &canon,
+            title: "Constrained",
+            text: "CONSTRAINEDBODY must never be served stale",
+            raw: b"seed",
+            ttl_secs: -3600,
+            etag: None,
+            last_modified: None,
+            provider: "web_fetch",
+            policy_fp: &fp,
+            vary,
+            must_revalidate: mr,
+        });
+        let err = engine
+            .web_fetch(&url, None, Some(1000), None)
+            .await
+            .unwrap_err();
+        assert!(!err.contains("CONSTRAINEDBODY"), "{path}: {err}");
+    }
+}
+
+#[tokio::test]
+async fn cache_control_constraints_persisted_from_origin() {
+    // Lane A: no-cache/must-revalidate flags persist to the cache row;
+    // `private` responses are not stored at all (shared-cache rule).
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+
+    let nocache_url = format!("{}/nocachepage", mock.base);
+    let out = engine
+        .web_fetch(&nocache_url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(out.text.contains("Tokio"), "{}", out.text);
+    let canon = searchspool::urlutil::fetch_key(&nocache_url);
+    let row = engine
+        .cache()
+        .get_page_any(&canon)
+        .expect("no-cache stored");
+    assert!(row.must_revalidate, "no-cache must persist must_revalidate");
+
+    let mustrev_url = format!("{}/mustrevpage", mock.base);
+    engine
+        .web_fetch(&mustrev_url, None, Some(1000), None)
+        .await
+        .unwrap();
+    let canon = searchspool::urlutil::fetch_key(&mustrev_url);
+    let row = engine
+        .cache()
+        .get_page_any(&canon)
+        .expect("must-revalidate stored");
+    assert!(row.must_revalidate);
+
+    let private_url = format!("{}/privatepage", mock.base);
+    let out = engine
+        .web_fetch(&private_url, None, Some(1000), None)
+        .await
+        .unwrap();
+    assert!(out.text.contains("Tokio"), "{}", out.text);
+    let canon = searchspool::urlutil::fetch_key(&private_url);
+    assert!(
+        engine.cache().get_page_any(&canon).is_none(),
+        "private response must not be persisted in a shared cache"
+    );
 }

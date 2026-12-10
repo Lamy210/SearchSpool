@@ -37,7 +37,7 @@ synthetic_ndcg@10: single_backend=0.436 rrf_fused=0.887 ratio=2.032 (4 synthetic
 fts_search_ms=0.17-0.24 hits=1
 cache_stats: pages=1 searches=31 db_bytes=49152
 binary: 11 MB · idle RSS ~10 MB (ps, stdio, no backends) · --version 0.011 s
-tests: 56 unit + 19 integration (mock SearXNG/HTTP server) — all pass
+tests: 56 unit + 19 integration (mock SearXNG/HTTP server) — all pass (superseded 2026-12-10: now 69 unit + 24 integration, both feature sets; see change-005 section)
        cargo audit: clean (313+ deps scanned, 2026-12-10)
        clippy -D warnings clean (both feature sets); cargo fmt clean
 tools/list total definitions: 2,866 chars (measured via tools/list)
@@ -140,6 +140,85 @@ Notes & honesty labels:
   best-effort.
 - Live fetch: `fetch https://example.com/` → 39-token extracted body,
   correct title/delimiters, ~94 output tokens total incl. wrapper.
+
+## Change 005 rerun (2026-12-10, macOS ARM64, release build `0.1.0-alpha.1`)
+
+Conditions: local Docker SearXNG (`searxng/searxng`, brave-only general
+category, this egress IP). Circuit-breaker build (Empty-neutral) — see
+ADR-0014. All failures counted; nothing excluded.
+
+Golden (110 queries, deep, paced 500 ms, redirect-resolved hits):
+
+```
+golden: queries=110 ok=36 errors=74 hit_at10_ok=0.444 hit_at10_all=0.145 version_match=0/10 latency_ms p50=499 p95=6938 backends_ok=[arxiv-api=15,crates-api=15,hex-api=15,npm-api=15,pypi-api=13,openalex-api=11,osv-api=8,github-api=6]
+golden_by_category docs:     total=70 ok=0  ok_rate=0.000 hit_at10_all=0.000 version_match=0/10
+golden_by_category github:   total=10 ok=6  ok_rate=0.600 hit_at10_ok=0.000 hit_at10_all=0.000
+golden_by_category packages: total=15 ok=15 ok_rate=1.000 hit_at10_ok=0.800 hit_at10_all=0.800
+golden_by_category papers:   total=15 ok=15 ok_rate=1.000 hit_at10_ok=0.267 hit_at10_all=0.267
+```
+
+Reading (honest): the brave engine returned empty responses for every
+docs query in this window (upstream throttling already present at run
+start — sequential single queries via OpenCode had succeeded ~30 min
+earlier), so docs representative rates remain UNVERIFIED; the new
+per-category output makes the failure locus visible instead of hiding
+it in one aggregate. Official-API routes carried their categories:
+papers 15/15 ok (arxiv-api ok on all 15, openalex-api on 11; hit@10 low
+because expected-domain sets don't match arXiv abs pages — quality
+signal, not availability), packages 15/15 ok hit@10 0.800, github 6/10
+ok with 0 hits on those six (recorded as-is).
+
+Load/task (same throttled window):
+
+```
+load_agents: n=30 ok=0 errors=30 wall_ms=10006 p50=5004 p95=10005 max=10005 (distinct cold queries, failures counted)
+task: query="tokio async runtime" search FAILED (counted): searxng: empty response
+```
+
+OpenCode real-connection verification (2026-12-10): daemon (http
+feature, `127.0.0.1:8765`, SearXNG env) + temp project
+`.opencode/opencode.jsonc` remote MCP (`http://127.0.0.1:8765/mcp`)
++ real OpenCode v2.3.2 (`opencode run`, user HOME auth kept).
+Session 1 (sequential): `web_search "tokio async runtime"` executed via
+searchspool, top title reported. Sessions 2+3 (concurrent):
+`web_search` executed in both, top titles reported. Daemon `/healthz`
+afterwards: `searches=3` (0 before), breaker `searxng` closed/0
+failures — three OpenCode sessions shared one daemon/engine instance.
+Note: the brave engine's `/go/v1/...` redirector URLs surfaced to the
+agent (absolutized to the instance base); agents following them still
+land via the instance. `stats --addr` showed the same counters under
+`daemon_health` (its top-level `breakers` is the stats process's own
+engine — empty when idle, by design).
+
+Bigdb/FTS profile (`--bigdb 100`, same conditions; FTS measured before
+the naive scan, so the scan benefits from warm OS/SQLite caches):
+
+```
+bigdb: target_mb=100 pages=794 live_bytes=104955904 cold_get_p50=0.053 cold_get_p95=0.252 fts_hits=5 fts_ms=274.389
+fts_profile: pages=794 fts_p50_ms=274.389 naive_scan_ms=144.879 speedup=0.5x fts_hits=5 naive_hits=794 (naive = decompress+substring scan of every page, unranked)
+```
+
+Honest reading: at 794 very-large synthetic pages (~130 KB live each),
+decompress+scan beats the FTS5 trigram lookup — FTS advantage scales
+with page COUNT, not bytes, and this corpus has few pages. Cold L2 gets
+stay ≤0.25ms p95 at 100 MB live. A many-small-pages corpus is the
+representative FTS case and remains to be profiled; the harness now
+prints both numbers on identical corpus so the comparison is
+repeatable. FTS remains the shipped path (ranked BM25 top-5 vs unranked
+scan; index cost is paid at insert, not query).
+
+Lane A cache-constraint fix (same change, pre-merge): origin
+`Cache-Control` reuse constraints (`must-revalidate`, `Vary: *`,
+`private`, `s-maxage`) are now persisted per page row; stale-if-error
+hard-excludes must-revalidate/Vary:* rows and private responses are
+never stored. Regression coverage: `cache_control_directives_parsed`,
+`must_revalidate_persists_across_put_and_update`,
+`must_revalidate_and_vary_star_never_serve_stale`,
+`cache_control_constraints_persisted_from_origin`. Daemon-lock flake
+investigation: 23 consecutive local runs (isolated ×15, full-lib ×8)
+passed; kernel flock arbitration verified sound (same-process second
+fd blocks); temp dirs uniquified (pid+counter+timestamp) against
+pid-reuse/leftover collisions. Totals now 71 unit + 26 integration.
 
 ## Before/after protocol (for future changes)
 

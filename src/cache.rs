@@ -750,30 +750,58 @@ impl SearchCache {
                 )
                 .unwrap_or(false);
             if same {
-                let _ = conn.execute(
-                    "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6, policy_fp=?7, vary=COALESCE(?8,vary), must_revalidate=?9 WHERE canonical=?3",
-                    params![now, now + ttl_secs, canonical, etag, last_modified, provider, policy_fp, vary, i64::from(must_revalidate)],
-                );
-                // Re-chunk FTS rows (review MEDIUM-1): identical-content
-                // re-puts must migrate legacy whole-page rows to chunked
-                // rows instead of leaving them forever. Title capped for
-                // the index (amplification guard, review LOW).
+                // UPDATE + FTS re-chunk in ONE transaction (review
+                // MEDIUM-1'): identical-content re-puts must migrate
+                // legacy whole-page rows to chunked rows atomically —
+                // a crash mid-rechunk must not leave the page unindexed.
                 let fts_title: String = title.chars().take(500).collect();
-                let _ = conn.execute(
-                    "DELETE FROM pages_fts WHERE canonical=?1",
-                    params![canonical],
-                );
                 let chunks = chunk_text(text);
+                if chunks.len() >= 64 {
+                    tracing::warn!(
+                        "page index truncated at 64 chunks for {canonical}; tail unindexed"
+                    );
+                }
                 let chunks = if chunks.is_empty() {
                     vec![String::new()]
                 } else {
                     chunks
                 };
-                for chunk in chunks {
-                    let _ = conn.execute(
-                        "INSERT INTO pages_fts(canonical,title,text) VALUES(?1,?2,?3)",
-                        params![canonical, fts_title, chunk],
-                    );
+                match conn.transaction() {
+                    Ok(tx) => {
+                        let upd = tx.execute(
+                            "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6, policy_fp=?7, vary=COALESCE(?8,vary), must_revalidate=?9 WHERE canonical=?3",
+                            params![now, now + ttl_secs, canonical, etag, last_modified, provider, policy_fp, vary, i64::from(must_revalidate)],
+                        );
+                        let del = tx.execute(
+                            "DELETE FROM pages_fts WHERE canonical=?1",
+                            params![canonical],
+                        );
+                        let mut ins_ok = upd.is_ok() && del.is_ok();
+                        if ins_ok {
+                            for chunk in &chunks {
+                                if tx
+                                    .execute(
+                                        "INSERT INTO pages_fts(canonical,title,text) VALUES(?1,?2,?3)",
+                                        params![canonical, fts_title, chunk],
+                                    )
+                                    .is_err()
+                                {
+                                    ins_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if ins_ok {
+                            if let Err(e) = tx.commit() {
+                                tracing::warn!("page cache same-hash tx commit failed: {e}");
+                            }
+                        } else {
+                            let _ = tx.rollback();
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("page cache same-hash tx begin failed: {e}");
+                    }
                 }
                 // Release the DB lock BEFORE re-reading the row (the mutex
                 // is not reentrant — querying under the held lock deadlocks).
@@ -905,22 +933,22 @@ impl SearchCache {
         // BM25F-style field weights (change 006): columns are
         // (canonical UNINDEXED, title, text) — a title hit is a much
         // stronger signal than a body hit, hence weight 2.0 vs 1.0.
-        // GROUP BY canonical with MIN(bm25) keeps each page's best chunk
-        // (review HIGH-1: row-wise LIMIT *4 starves when one page has
-        // up to 64 chunk rows). Fallback below if the grouped query is
-        // unavailable on this SQLite build.
+        // Best-chunk-per-page aggregation in SQL (review HIGH-1'):
+        // subquery computes bm25 per chunk row, outer query groups by
+        // canonical keeping MIN(score) — a 64-chunk page cannot starve
+        // others under LIMIT. Row-wise over-fetch below is only a
+        // fallback for builds rejecting the grouped form (logged).
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT canonical FROM pages_fts WHERE pages_fts MATCH ?1 GROUP BY canonical ORDER BY MIN(bm25(pages_fts, 0.0, 2.0, 1.0)) LIMIT ?2",
+            "SELECT canonical, MIN(s) FROM (SELECT canonical, bm25(pages_fts, 0.0, 2.0, 1.0) AS s FROM pages_fts WHERE pages_fts MATCH ?1) GROUP BY canonical ORDER BY 2 LIMIT ?2",
         ) {
             let rows = stmt.query_map(params![expr, limit as i64], |r| r.get::<_, String>(0));
             if let Ok(rows) = rows {
-                // Any row error (e.g. bm25-in-aggregate unsupported on
-                // this SQLite build) falls through to the over-fetch path.
                 let collected: Result<Vec<String>, _> = rows.collect();
                 if let Ok(v) = collected {
                     return v;
                 }
             }
+            tracing::warn!("fts grouped query failed; falling back to row-wise over-fetch");
         }
         let mut stmt = match conn.prepare("SELECT canonical FROM pages_fts WHERE pages_fts MATCH ?1 ORDER BY bm25(pages_fts, 0.0, 2.0, 1.0) LIMIT ?2") { Ok(s) => s, Err(_) => return vec![] };
         // Fallback: over-fetch (64x, capped) then dedup canonicals.
@@ -1102,6 +1130,50 @@ mod tests {
             hits.contains(&crate::urlutil::canonicalize(u1))
                 && hits.contains(&crate::urlutil::canonicalize(u2)),
             "64-chunk page must not starve the second page: {hits:?}"
+        );
+    }
+    #[test]
+    fn search_pages_grouped_aggregation_not_starved_by_many_chunk_pages() {
+        // HIGH-1' discriminating test: 18 pages x 64 title-matching
+        // chunks + 1 small body-hit page, limit=20. Row-wise fallback
+        // fetches min(20*64,1024)=1024 rows = exactly 16 big pages, so
+        // the small page is starved out under the fallback; only the
+        // GROUP BY best-chunk aggregation returns all 19.
+        let c = SearchCache::open_in_memory().unwrap();
+        let filler = "word ".repeat(400);
+        let big_body = (0..80)
+            .map(|_| filler.clone())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        for i in 0..18 {
+            let u = format!("https://example.com/big{i}");
+            c.put_page(
+                &u,
+                &crate::urlutil::canonicalize(&u),
+                "quixoticterm handbook",
+                &big_body,
+                b"raw",
+                3600,
+            );
+        }
+        let small = "https://example.com/small";
+        c.put_page(
+            small,
+            &crate::urlutil::canonicalize(small),
+            "Other",
+            "quixoticterm mentioned once here",
+            b"raw2",
+            3600,
+        );
+        let hits = c.search_pages("quixoticterm", 20);
+        assert_eq!(
+            hits.len(),
+            19,
+            "all pages must return (grouped path): {hits:?}"
+        );
+        assert!(
+            hits.contains(&crate::urlutil::canonicalize(small)),
+            "{hits:?}"
         );
     }
     #[test]

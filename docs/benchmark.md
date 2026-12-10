@@ -302,6 +302,12 @@ included 3 packages rows duplicating originals (since replaced in
 this change) — read the numbers as that tree/window's record, not
 HEAD evidence.
 
+Change 012 live smoke (2026-12-11): deep packages search
+"serde 1.0 crates documentation" resolved https://docs.rs/serde/1.0
+(version-aware pkg-docs link) into fused results. Chunked FTS
+indexing verified at unit level (packing/CJK/cap/dedup); corpus-level
+quality delta unmeasured (fixture direction only).
+
 ## Before/after protocol (for future changes)
 
 1. Record `git rev`, build flags, machine, backend, date.

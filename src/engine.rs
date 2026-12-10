@@ -977,11 +977,15 @@ impl Engine {
             .flatten()
             .cloned()
             .collect(),
-            Category::Docs if mode != Mode::Fast => [&self.llmstxt_backend, &self.openapi_backend]
-                .into_iter()
-                .flatten()
-                .cloned()
-                .collect(),
+            Category::Docs if mode != Mode::Fast => [
+                &self.llmstxt_backend,
+                &self.openapi_backend,
+                &self.pkgdocs_backend,
+            ]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
             Category::Papers if mode != Mode::Fast => [&self.arxiv_backend, &self.openalex_backend]
                 .into_iter()
                 .flatten()

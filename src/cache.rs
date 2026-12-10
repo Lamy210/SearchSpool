@@ -175,6 +175,58 @@ pub fn policy_fingerprint(cfg: &crate::config::Config) -> String {
     ])
 }
 
+/// Split page text into paragraph-packed index chunks (change 012):
+/// <=2000 chars each, <=64 chunks. Section-level rows sharpen BM25 on
+/// long pages vs one whole-page row. Char-boundary safe (CJK included).
+pub fn chunk_text(text: &str) -> Vec<String> {
+    const MAX_CHUNK: usize = 2000;
+    const MAX_CHUNKS: usize = 64;
+    let mut chunks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let push_cur = |cur: &mut String, chunks: &mut Vec<String>| {
+        if !cur.is_empty() {
+            chunks.push(std::mem::take(cur));
+        }
+    };
+    for para in text.split("\n\n") {
+        let para = para.trim();
+        if para.is_empty() {
+            continue;
+        }
+        // Hard-split oversized paragraphs at char boundaries.
+        let mut rest = para;
+        while !rest.is_empty() {
+            let room = MAX_CHUNK - cur.chars().count().saturating_add(2);
+            if room == 0 {
+                push_cur(&mut cur, &mut chunks);
+                if chunks.len() >= MAX_CHUNKS {
+                    return chunks;
+                }
+                continue;
+            }
+            let take: String = rest.chars().take(room).collect();
+            let take_len = take.chars().count();
+            if !cur.is_empty() {
+                cur.push_str("\n\n");
+            }
+            cur.push_str(&take);
+            rest = &rest[rest
+                .char_indices()
+                .nth(take_len)
+                .map(|(i, _)| i)
+                .unwrap_or(rest.len())..];
+            if !rest.is_empty() {
+                push_cur(&mut cur, &mut chunks);
+                if chunks.len() >= MAX_CHUNKS {
+                    return chunks;
+                }
+            }
+        }
+    }
+    push_cur(&mut cur, &mut chunks);
+    chunks
+}
+
 impl SearchCache {
     pub fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)
@@ -737,12 +789,17 @@ impl SearchCache {
                     tracing::warn!("page cache FTS delete failed: {e}");
                     failed = true;
                 }
-                if let Err(e) = tx.execute(
-                    "INSERT INTO pages_fts(canonical,title,text) VALUES(?1,?2,?3)",
-                    params![canonical, title, text],
-                ) {
-                    tracing::warn!("page cache FTS insert failed: {e}");
-                    failed = true;
+                // Section-level FTS rows (change 012): one row per chunk
+                // (title repeated so BM25F title weight applies per chunk).
+                for chunk in chunk_text(text) {
+                    if let Err(e) = tx.execute(
+                        "INSERT INTO pages_fts(canonical,title,text) VALUES(?1,?2,?3)",
+                        params![canonical, title, chunk],
+                    ) {
+                        tracing::warn!("page cache FTS insert failed: {e}");
+                        failed = true;
+                        break;
+                    }
                 }
                 if failed {
                     let _ = tx.rollback();
@@ -814,9 +871,24 @@ impl SearchCache {
         // (canonical UNINDEXED, title, text) — a title hit is a much
         // stronger signal than a body hit, hence weight 2.0 vs 1.0.
         let mut stmt = match conn.prepare("SELECT canonical FROM pages_fts WHERE pages_fts MATCH ?1 ORDER BY bm25(pages_fts, 0.0, 2.0, 1.0) LIMIT ?2") { Ok(s) => s, Err(_) => return vec![] };
-        let rows = stmt.query_map(params![expr, limit as i64], |r| r.get::<_, String>(0));
+        // Over-fetch then dedup canonicals (chunk rows share canonicals;
+        // best chunk's BM25 rank wins by row order).
+        let fetch_limit = (limit * 4).max(limit);
+        let rows = stmt.query_map(params![expr, fetch_limit as i64], |r| r.get::<_, String>(0));
         match rows {
-            Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+            Ok(rows) => {
+                let mut seen = std::collections::HashSet::new();
+                let mut out = Vec::new();
+                for r in rows.filter_map(|r| r.ok()) {
+                    if seen.insert(r.clone()) {
+                        out.push(r);
+                        if out.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+                out
+            }
             Err(_) => vec![],
         }
     }
@@ -920,6 +992,47 @@ mod tests {
         let hits = c.search_pages("tokio async", 5);
         assert!(hits.contains(&canon), "fts hits: {hits:?}");
         assert_eq!(c.stats().pages, 1);
+    }
+    #[test]
+    fn chunk_text_packing_boundaries_and_cap() {
+        // Paragraph packing with CJK boundaries.
+        let text = "第一段落です。\n\n第二段落も同様です。\n\nThird paragraph here.";
+        let cs = chunk_text(text);
+        assert_eq!(cs.len(), 1, "small paragraphs pack into one chunk: {cs:?}");
+        assert!(cs[0].contains("第三") || cs[0].contains("Third"));
+        // Oversized paragraph hard-splits at char boundaries (no panic
+        // mid-char for multi-byte text).
+        let big = "あ".repeat(5000);
+        let cs = chunk_text(&big);
+        assert!(cs.len() >= 2 && cs.len() <= 64, "{}", cs.len());
+        assert!(cs.iter().all(|c| c.chars().count() <= 2000));
+        assert_eq!(cs.concat().chars().count(), 5000);
+        // Cap honored.
+        let many = (0..200)
+            .map(|_| "word ".repeat(50))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let cs = chunk_text(&many);
+        assert!(cs.len() <= 64);
+        // Empty/whitespace-only -> no chunks.
+        assert!(chunk_text("  \n\n ").is_empty());
+    }
+    #[test]
+    fn search_pages_dedups_chunk_rows() {
+        let c = SearchCache::open_in_memory().unwrap();
+        let url = "https://example.com/multi";
+        let canon = crate::urlutil::canonicalize(url);
+        let body = format!(
+            "{}\n\n{}quixoticterm middle chunk{}\n\n{}quixoticterm again{}",
+            "alpha ".repeat(300),
+            "beta ".repeat(300),
+            "gamma ".repeat(300),
+            "delta ".repeat(10),
+            "epsilon ".repeat(300)
+        );
+        c.put_page(url, &canon, "Multi", &body, b"raw", 3600);
+        let hits = c.search_pages("quixoticterm", 5);
+        assert_eq!(hits, vec![canon.clone()], "canonical deduped: {hits:?}");
     }
     #[test]
     fn fts_title_match_outranks_body_match() {

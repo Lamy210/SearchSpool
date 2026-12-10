@@ -667,7 +667,9 @@ async fn search_cache_and_fts_respect_policy_change_same_db() {
             "policy A fuses local FTS snippet: {}",
             out.text
         );
-        assert_eq!(mock.search_hits.load(Ordering::SeqCst), 1);
+        // Change 006 planner: Deep expands "async"->"asynchronous", so
+        // the original query plus one supplementary variant hit the mock.
+        assert_eq!(mock.search_hits.load(Ordering::SeqCst), 2);
     }
     // Engine B (policy: respect_robots=false) on the SAME db dir:
     // search-cache key differs (no hit) and FTS snippet is refused.
@@ -691,8 +693,8 @@ async fn search_cache_and_fts_respect_policy_change_same_db() {
         );
         assert_eq!(
             mock.search_hits.load(Ordering::SeqCst),
-            2,
-            "backend must be re-queried"
+            4,
+            "backend must be re-queried (2 more planner subqueries)"
         );
         // FTS fusion is exercised via a distinctive term only in the seeded page:
         let out2 = engine
@@ -1160,4 +1162,125 @@ async fn cache_control_constraints_persisted_from_origin() {
         engine.cache().get_page_any(&canon).is_none(),
         "private response must not be persisted in a shared cache"
     );
+}
+
+#[tokio::test]
+async fn deep_planner_decomposes_compound_query() {
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let out = engine
+        .web_search(
+            "tokio vs axum",
+            Some(5),
+            Category::Docs,
+            None,
+            Mode::Deep,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(out.text.contains("tokio"), "{}", out.text);
+    assert!(
+        out.backend_trace
+            .iter()
+            .any(|t| t.starts_with("planner:subqueries=")),
+        "{:?}",
+        out.backend_trace
+    );
+}
+
+#[tokio::test]
+async fn local_fts_fallback_when_web_backends_dead() {
+    // Change 006: total web failure + no stale search entry -> local
+    // FTS hits over policy-matched fresh cached pages, marked.
+    let cfg = Config {
+        searxng_urls: vec!["http://127.0.0.1:59994".into()],
+        backend_timeout_fast_ms: 300,
+        search_overall_fast_ms: 1500,
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let url = "https://example.com/tokio-guide";
+    let canon = searchspool::urlutil::fetch_key(url);
+    let fp = searchspool::cache::policy_fingerprint(&engine.cfg);
+    engine.cache().put_page_full(&searchspool::cache::PagePut {
+        url,
+        canonical: &canon,
+        title: "Tokio Guide",
+        text: "tokio async runtime guide with examples and explanation",
+        raw: b"seed",
+        ttl_secs: 3600,
+        etag: None,
+        last_modified: None,
+        provider: "web_fetch",
+        policy_fp: &fp,
+        vary: None,
+        must_revalidate: false,
+    });
+    let out = engine
+        .web_search(
+            "tokio async guide",
+            Some(5),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(out.text.contains("example.com/tokio-guide"), "{}", out.text);
+    assert!(out.text.contains("local-fts-fallback"), "{}", out.text);
+    assert!(
+        out.backend_trace.iter().any(|t| t == "local-fts-fallback"),
+        "{:?}",
+        out.backend_trace
+    );
+}
+
+#[tokio::test]
+async fn fresh_query_never_serves_stale_search() {
+    // Planner freshness: a "latest" query must fail rather than serve
+    // an expired cached entry as if current.
+    let cfg = Config {
+        searxng_urls: vec!["http://127.0.0.1:59993".into()],
+        backend_timeout_fast_ms: 300,
+        search_overall_fast_ms: 1500,
+        allow_private_addrs: true,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let key = engine.cache_key(
+        "latest tokio release news",
+        "",
+        Category::General,
+        8,
+        Mode::Fast,
+        None,
+    );
+    engine.cache().put_search(
+        &key,
+        &[searchspool::model::SearchResult::new(
+            "https://example.com/old",
+            "OldTokio",
+            "stale snippet",
+            "searxng",
+        )],
+        -3600,
+    );
+    let err = engine
+        .web_search(
+            "latest tokio release news",
+            Some(8),
+            Category::General,
+            None,
+            Mode::Fast,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(!err.contains("OldTokio"), "{err}");
 }

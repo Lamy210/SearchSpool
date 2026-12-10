@@ -66,13 +66,19 @@ impl Category {
 pub enum Mode {
     #[default]
     Fast,
+    /// Parallel deep fan-out with the planner capped at 2 subqueries.
+    Balanced,
     Deep,
+    /// Widest planner tier (≤4 subqueries).
+    Research,
 }
 
 impl Mode {
     pub fn parse(s: Option<&str>) -> Self {
         match s.unwrap_or("fast").to_ascii_lowercase().as_str() {
             "deep" | "thorough" => Self::Deep,
+            "balanced" => Self::Balanced,
+            "research" => Self::Research,
             _ => Self::Fast,
         }
     }

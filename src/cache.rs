@@ -807,7 +807,10 @@ impl SearchCache {
             Ok(c) => c,
             Err(_) => return vec![],
         };
-        let mut stmt = match conn.prepare("SELECT canonical FROM pages_fts WHERE pages_fts MATCH ?1 ORDER BY bm25(pages_fts) LIMIT ?2") { Ok(s) => s, Err(_) => return vec![] };
+        // BM25F-style field weights (change 006): columns are
+        // (canonical UNINDEXED, title, text) — a title hit is a much
+        // stronger signal than a body hit, hence weight 2.0 vs 1.0.
+        let mut stmt = match conn.prepare("SELECT canonical FROM pages_fts WHERE pages_fts MATCH ?1 ORDER BY bm25(pages_fts, 0.0, 2.0, 1.0) LIMIT ?2") { Ok(s) => s, Err(_) => return vec![] };
         let rows = stmt.query_map(params![expr, limit as i64], |r| r.get::<_, String>(0));
         match rows {
             Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
@@ -914,6 +917,38 @@ mod tests {
         let hits = c.search_pages("tokio async", 5);
         assert!(hits.contains(&canon), "fts hits: {hits:?}");
         assert_eq!(c.stats().pages, 1);
+    }
+    #[test]
+    fn fts_title_match_outranks_body_match() {
+        // BM25F (change 006): identical term frequency, term in title
+        // vs body only — title hit must rank first.
+        let c = SearchCache::open_in_memory().unwrap();
+        let body_url = "https://example.com/body-hit";
+        let title_url = "https://example.com/title-hit";
+        let filler = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ".repeat(20);
+        c.put_page(
+            body_url,
+            &crate::urlutil::canonicalize(body_url),
+            "Unrelated heading",
+            &format!("{filler} quixoticterm {filler}"),
+            b"raw1",
+            3600,
+        );
+        c.put_page(
+            title_url,
+            &crate::urlutil::canonicalize(title_url),
+            "quixoticterm guide",
+            &format!("{filler} other words here {filler}"),
+            b"raw2",
+            3600,
+        );
+        let hits = c.search_pages("quixoticterm", 5);
+        assert_eq!(hits.len(), 2, "hits: {hits:?}");
+        assert_eq!(
+            hits[0],
+            crate::urlutil::canonicalize(title_url),
+            "title match must outrank body match: {hits:?}"
+        );
     }
     #[test]
     fn must_revalidate_persists_across_put_and_update() {

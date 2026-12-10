@@ -1474,3 +1474,62 @@ async fn tor_mode_refuses_literal_private() {
         .unwrap_err();
     assert!(err.contains("non-public"), "{err}");
 }
+
+#[tokio::test]
+async fn prf_extra_fanout_only_when_enabled() {
+    let mock = start_mock().await;
+    // Enabled: one deep search triggers >=2 backend fan-outs (original
+    // + PRF expansion) against the mock.
+    let mut cfg_on = test_cfg(&mock);
+    cfg_on.prf_enabled = true;
+    let engine = Engine::build_in_memory(cfg_on).unwrap();
+    let before = mock.search_hits.load(Ordering::SeqCst);
+    let out = engine
+        .web_search(
+            "tokio async",
+            Some(5),
+            Category::Docs,
+            None,
+            Mode::Deep,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let after = mock.search_hits.load(Ordering::SeqCst);
+    assert!(
+        after > before + 1,
+        "PRF should add an extra fan-out (hits {before}->{after})"
+    );
+    assert!(
+        out.backend_trace.iter().any(|t| t == "prf:extra_fanout"),
+        "{:?}",
+        out.backend_trace
+    );
+}
+
+#[tokio::test]
+async fn prf_off_by_default_no_extra_fanout() {
+    // Control for prf_extra_fanout_only_when_enabled: with PRF off the
+    // leader must not run the expansion fan-out (no marker; backend
+    // hit count equals the planner subquery count only).
+    let mock = start_mock().await;
+    let engine = Engine::build_in_memory(test_cfg(&mock)).unwrap();
+    let out = engine
+        .web_search(
+            "tokio async",
+            Some(5),
+            Category::Docs,
+            None,
+            Mode::Deep,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !out.backend_trace.iter().any(|t| t.starts_with("prf:")),
+        "PRF must be off by default: {:?}",
+        out.backend_trace
+    );
+}

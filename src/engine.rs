@@ -411,6 +411,7 @@ impl Engine {
                 &cfg.search_overall_fast_ms.to_string(),
                 &cfg.search_overall_deep_ms.to_string(),
                 &cfg.disable_category_backends.to_string(),
+                &cfg.prf_enabled.to_string(),
                 cfg.github_api_base.as_deref().unwrap_or("api.github.com"),
             ])
         };
@@ -1462,6 +1463,7 @@ impl Engine {
             overall = overall.min(d.saturating_duration_since(Instant::now()));
         }
         let cache_put = opts.cache_put;
+        let overall_for_leader = overall;
         // Cache write happens INSIDE the singleflight leader, before the
         // entry is released — closing the duplicate-leader race window.
         let key_for_leader = key.clone();
@@ -1474,6 +1476,7 @@ impl Engine {
             let trace_for_leader = trace_for_leader.clone();
             let search_sem = search_sem.clone();
             async move {
+                let leader_started = Instant::now();
                 // Backpressure: leaders (not followers) hold a search slot;
                 // waiting is bounded — a full queue fails fast with a
                 // retryable error instead of piling up tasks.
@@ -1481,14 +1484,14 @@ impl Engine {
                     .await
                     .map_err(|_| "search queue full (backpressure): retry shortly".to_string())?
                     .map_err(|_| "search gate closed".to_string())?;
-                let (mut lists, trace) = this.fanout(&q, c, &l, mode, category).await?;
+                let (mut lists, mut trace) = this.fanout(&q, c, &l, mode, category).await?;
                 *trace_for_leader.lock().unwrap() = trace.clone();
                 {
                     let mut map = this.traces.lock().unwrap();
                     if map.len() >= 256 {
                         map.clear();
                     }
-                    map.insert(key_for_leader.clone(), trace);
+                    map.insert(key_for_leader.clone(), trace.clone());
                 }
                 // Local full-text hits over the page cache join fusion as
                 // one more list (whenever they exist).
@@ -1505,6 +1508,44 @@ impl Engine {
                 };
                 if !local.is_empty() {
                     lists.push(local);
+                }
+                // PRF (change 014, opt-in): one extra fan-out with an
+                // RM3-lite expansion from preliminary top hits, bounded by
+                // the REMAINING inner budget (review HIGH): fanout starts
+                // its own clock, so wrap it in timeout(remaining) and fall
+                // back to the preliminary lists on any failure/skip —
+                // the expansion leg can never fail the search.
+                if this.cfg.prf_enabled && mode != Mode::Fast && !lists.is_empty() {
+                    let prelim =
+                        rank::rank_results_for_query_version(&lists, category, &q, doc_version);
+                    let top3: Vec<SearchResult> = prelim.iter().take(3).cloned().collect();
+                    if let Some(exp) = crate::planner::prf_expansion(&top3, &q) {
+                        let remaining = overall_for_leader.saturating_sub(leader_started.elapsed());
+                        if remaining < Duration::from_millis(250) {
+                            trace.push("prf:skipped_budget".into());
+                        } else {
+                            match tokio::time::timeout(
+                                remaining,
+                                this.fanout(&exp, c, &l, mode, category),
+                            )
+                            .await
+                            {
+                                Ok(Ok((mut elists, etrace))) => {
+                                    trace.push("prf:extra_fanout".into());
+                                    trace.extend(etrace);
+                                    lists.append(&mut elists);
+                                }
+                                _ => trace.push("prf:expansion_failed".into()),
+                            }
+                        }
+                        // Refresh follower-visible trace on every PRF path.
+                        *trace_for_leader.lock().unwrap() = trace.clone();
+                        let mut map = this.traces.lock().unwrap();
+                        if map.len() >= 256 {
+                            map.clear();
+                        }
+                        map.insert(key_for_leader.clone(), trace.clone());
+                    }
                 }
                 let ranked =
                     rank::rank_results_for_query_version(&lists, category, &q, doc_version);

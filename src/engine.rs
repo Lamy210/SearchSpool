@@ -36,6 +36,18 @@ impl Default for BackendStat {
 /// availability must not resurrect arbitrarily old content (review L2).
 const MAX_STALE_SECS: i64 = 7 * 24 * 3600;
 
+/// Per-call options for `web_search_inner` (review H1/H2/M1/M2):
+/// freshness stale suppression, fused-path cache-put suppression
+/// (the wrapper owns the fused entry), metrics ownership (wrapper
+/// counts once), and a shared overall deadline across subqueries.
+#[derive(Clone, Copy)]
+struct InnerOpts {
+    suppress_stale: bool,
+    cache_put: bool,
+    count_metrics: bool,
+    deadline: Option<Instant>,
+}
+
 /// Whether a `web_fetch` failure is a transient upstream error eligible
 /// for stale-if-error serving (ADR-0014). ANCHORED matching on our own
 /// producer prefixes only — never free substrings, because origin-
@@ -462,7 +474,12 @@ impl Engine {
         count: usize,
     ) -> Vec<SearchResult> {
         let mut out = Vec::new();
-        for canon in cache.search_pages(query, count.max(1)) {
+        // Over-fetch candidates: expired/policy-filtered rows are dropped
+        // below, so a tight LIMIT would let dead rows crowd out fresh hits.
+        for canon in cache.search_pages(query, count.max(1) * 4) {
+            if out.len() >= count.max(1) {
+                break;
+            }
             if let Some(page) = cache.get_page(&canon) {
                 match url::Url::parse(&page.url) {
                     Ok(u) if fetcher.validate_url(&u).is_ok() => {}
@@ -1119,6 +1136,16 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)] // orchestration entry point; params are the documented tool surface
+    /// Overall deadline for a mode tier (planner wrapper shares one
+    /// deadline across all subqueries — review H2).
+    fn mode_overall(&self, mode: Mode) -> Duration {
+        match mode {
+            Mode::Fast => Duration::from_millis(self.cfg.search_overall_fast_ms),
+            Mode::Research => Duration::from_millis(self.cfg.search_overall_deep_ms * 3 / 2),
+            _ => Duration::from_millis(self.cfg.search_overall_deep_ms),
+        }
+    }
+
     /// Planner wrapper (change 006): computes the plan, executes
     /// supplementary subqueries (original always first) in
     /// Balanced/Deep/Research, fuses via RRF, caches under the original
@@ -1163,7 +1190,12 @@ impl Engine {
                     mode,
                     token_budget,
                     eff_version.as_deref(),
-                    plan.freshness_recent,
+                    InnerOpts {
+                        suppress_stale: plan.freshness_recent,
+                        cache_put: true,
+                        count_metrics: true,
+                        deadline: None,
+                    },
                 )
                 .await;
         }
@@ -1199,9 +1231,14 @@ impl Engine {
                 backend_trace: vec!["cache".into()],
             });
         }
+        // One shared deadline for the whole fused search (review H2):
+        // sequential subqueries divide the mode budget, never multiply it.
+        let wrapper_deadline = Instant::now() + self.mode_overall(mode);
         let mut lists: Vec<Vec<SearchResult>> = Vec::new();
         let mut traces: Vec<String> = Vec::new();
         let mut first_err: Option<String> = None;
+        let mut partial = false;
+        let mut degraded = false;
         for sub in &plan.subqueries {
             match self
                 .web_search_inner(
@@ -1212,17 +1249,33 @@ impl Engine {
                     mode,
                     token_budget,
                     eff_version.as_deref(),
-                    plan.freshness_recent,
+                    InnerOpts {
+                        suppress_stale: plan.freshness_recent,
+                        cache_put: false,
+                        count_metrics: false,
+                        deadline: Some(wrapper_deadline),
+                    },
                 )
                 .await
             {
                 Ok(out) => {
+                    // Provenance (review H1): stale/local-fallback serves
+                    // hide inside sub-traces — surface them at fused level.
+                    if out
+                        .backend_trace
+                        .iter()
+                        .any(|t| t == "stale-if-error" || t == "local-fts-fallback")
+                    {
+                        degraded = true;
+                    }
                     traces.extend(out.backend_trace.iter().cloned());
                     if !out.results.is_empty() {
                         lists.push(out.results);
                     }
                 }
                 Err(e) => {
+                    partial = true;
+                    traces.push("planner:subquery_failed".into());
                     if first_err.is_none() {
                         first_err = Some(e);
                     }
@@ -1234,7 +1287,10 @@ impl Engine {
         }
         let ranked =
             rank::rank_results_for_query_version(&lists, category, query, eff_version.as_deref());
-        {
+        // Cache the fused entry ONLY when complete and undegraded
+        // (review H1): partial or fallback-served fusions must never be
+        // promoted to fresh cache entries under the original key.
+        if !partial && !degraded {
             let put_cache = self.cache.clone();
             let put_key = key.clone();
             let put_ranked = ranked.clone();
@@ -1250,7 +1306,15 @@ impl Engine {
             }
         }
         let shown: Vec<SearchResult> = ranked.iter().take(count_n).cloned().collect();
-        let text = format_results(&shown, budget);
+        let text = if degraded {
+            let text0 = format_results(&shown, budget.saturating_sub(28));
+            format!("{text0}\n[planner: some subqueries served from stale/local fallback]")
+        } else if partial {
+            let text0 = format_results(&shown, budget.saturating_sub(20));
+            format!("{text0}\n[planner: partial results — some subqueries failed]")
+        } else {
+            format_results(&shown, budget)
+        };
         let tok = extract::estimate_tokens(&text);
         self.metrics
             .tokens_search_out
@@ -1275,7 +1339,7 @@ impl Engine {
         mode: Mode,
         token_budget: Option<usize>,
         doc_version: Option<&str>,
-        suppress_stale: bool,
+        opts: InnerOpts,
     ) -> Result<SearchOutput, String> {
         let query = query.trim();
         if query.is_empty() {
@@ -1302,16 +1366,20 @@ impl Engine {
             .clamp(200, 8000);
         let key = self.cache_key(query, lang, category, count, mode, doc_version);
         use std::sync::atomic::Ordering::Relaxed;
-        self.metrics.searches.fetch_add(1, Relaxed);
+        if opts.count_metrics {
+            self.metrics.searches.fetch_add(1, Relaxed);
+        }
 
         if let Some(cached) = self.cache.get_search(&key) {
             let results: Vec<SearchResult> = cached.iter().take(count).cloned().collect();
             let text = format_results(&results, budget);
             let tok = extract::estimate_tokens(&text);
-            self.metrics.search_cache_hits.fetch_add(1, Relaxed);
-            self.metrics
-                .tokens_search_out
-                .fetch_add(tok as u64, Relaxed);
+            if opts.count_metrics {
+                self.metrics.search_cache_hits.fetch_add(1, Relaxed);
+                self.metrics
+                    .tokens_search_out
+                    .fetch_add(tok as u64, Relaxed);
+            }
             return Ok(SearchOutput {
                 tokens_est: tok,
                 text,
@@ -1327,10 +1395,11 @@ impl Engine {
         let this: &Engine = self;
         let trace_slot: Arc<std::sync::Mutex<Vec<String>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
-        let overall = Duration::from_millis(match mode {
-            Mode::Fast => self.cfg.search_overall_fast_ms,
-            _ => self.cfg.search_overall_deep_ms,
-        });
+        let mut overall = self.mode_overall(mode);
+        if let Some(d) = opts.deadline {
+            overall = overall.min(d.saturating_duration_since(Instant::now()));
+        }
+        let cache_put = opts.cache_put;
         // Cache write happens INSIDE the singleflight leader, before the
         // entry is released — closing the duplicate-leader race window.
         let key_for_leader = key.clone();
@@ -1380,7 +1449,7 @@ impl Engine {
                 // DB write off the async reactor (review MEDIUM-8): JSON+
                 // zstd+SQLite run in spawn_blocking, awaited to completion
                 // so the flight entry releases only after the write lands.
-                {
+                if cache_put {
                     let put_cache = this.cache.clone();
                     let put_key = key_for_leader.clone();
                     let put_ranked = ranked.clone();
@@ -1406,7 +1475,7 @@ impl Engine {
                 // served, explicitly marked, within budget.
                 // Freshness-planned queries (planner) never serve stale
                 // search copies: old news is worse than an error.
-                let stale_entry = if suppress_stale {
+                let stale_entry = if opts.suppress_stale {
                     None
                 } else {
                     self.cache.get_search_any(&key).filter(|(_, created_at)| {
@@ -1420,10 +1489,12 @@ impl Engine {
                     let text =
                         format!("{text0}\n[stale-if-error: cached {age}s ago; live search failed]");
                     let tok = extract::estimate_tokens(&text);
-                    self.metrics.search_cache_hits.fetch_add(1, Relaxed);
-                    self.metrics
-                        .tokens_search_out
-                        .fetch_add(tok as u64, Relaxed);
+                    if opts.count_metrics {
+                        self.metrics.search_cache_hits.fetch_add(1, Relaxed);
+                        self.metrics
+                            .tokens_search_out
+                            .fetch_add(tok as u64, Relaxed);
+                    }
                     return Ok(SearchOutput {
                         tokens_est: tok,
                         text,
@@ -1437,7 +1508,10 @@ impl Engine {
                 // policy-checked, still-fresh local pages from the FTS
                 // index, explicitly marked. `local_list_with` filters
                 // by policy fingerprint + literal URL + expiry.
-                {
+                // Freshness-planned queries skip it too (a within-TTL
+                // page can still be days old — review M6), and local
+                // backpressure errors never masquerade as web failure.
+                if !opts.suppress_stale && e.starts_with("search failed") {
                     let cache = self.cache.clone();
                     let fetcher = self.fetcher.clone();
                     let fp = self.policy_fp.clone();
@@ -1455,10 +1529,12 @@ impl Engine {
                             "{text0}\n[local-fts-fallback: live backends failed; serving local cached pages]"
                         );
                         let tok = extract::estimate_tokens(&text);
-                        self.metrics.search_cache_hits.fetch_add(1, Relaxed);
-                        self.metrics
-                            .tokens_search_out
-                            .fetch_add(tok as u64, Relaxed);
+                        if opts.count_metrics {
+                            self.metrics.search_cache_hits.fetch_add(1, Relaxed);
+                            self.metrics
+                                .tokens_search_out
+                                .fetch_add(tok as u64, Relaxed);
+                        }
                         return Ok(SearchOutput {
                             tokens_est: tok,
                             text,
@@ -1489,9 +1565,11 @@ impl Engine {
         Ok(SearchOutput {
             tokens_est: {
                 let tok = extract::estimate_tokens(&text);
-                self.metrics
-                    .tokens_search_out
-                    .fetch_add(tok as u64, Relaxed);
+                if opts.count_metrics {
+                    self.metrics
+                        .tokens_search_out
+                        .fetch_add(tok as u64, Relaxed);
+                }
                 tok
             },
             text,

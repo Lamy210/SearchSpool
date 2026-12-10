@@ -98,8 +98,21 @@ pub struct DaemonLock {
 fn try_flock(file: &std::fs::File) -> bool {
     use std::os::unix::io::AsRawFd;
     // SAFETY: fd is owned by `file` for the call duration.
-    let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    ret == 0
+    // Retry on EINTR: under signal-heavy load (parallel test harnesses,
+    // terminal signals) flock(2) can return EINTR, which must not be
+    // misread as "lock held" (observed as an intermittent daemon-lock
+    // test flake + a possible spurious "already running" at startup).
+    for _ in 0..1000 {
+        let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if ret == 0 {
+            return true;
+        }
+        let eintr = std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR);
+        if !eintr {
+            return false;
+        }
+    }
+    false
 }
 
 #[cfg(unix)]

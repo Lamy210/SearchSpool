@@ -63,10 +63,15 @@ fn is_exact(query: &str) -> bool {
             return true;
         }
         let digits = t.chars().filter(|c| c.is_ascii_digit()).count();
+        let letters = t.chars().filter(|c| c.is_ascii_alphabetic()).count();
         let upper = t.chars().filter(|c| c.is_ascii_uppercase()).count();
+        // Require at least one letter and one uppercase: pure-digit
+        // tokens ("2026", "12345") must NOT mark the query exact.
         t.len() >= 4
             && digits >= 1
-            && upper * 2 >= t.len().saturating_sub(digits)
+            && letters >= 1
+            && upper >= 1
+            && upper * 2 >= letters
             && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
 }
@@ -90,23 +95,48 @@ fn is_product_like(tok: &str) -> bool {
 }
 
 /// Context7-style strong version detection: a version adjacent to a
-/// product name, v-prefixed, or dotted is a strong pin; a bare trailing
-/// integer after a common word is weak (ignored); versions inside a
-/// migration construction (`upgrade from X to Y`) are suppressed.
+/// product name, v-prefixed (dotted, or single-int with product/context),
+/// or dotted is a strong pin; bare integers after common/sentence-start
+/// words are weak (ignored); versions inside migration constructions
+/// (`upgrade/migrate ...Older... to ...Newer...`, JA `移行` with `から`)
+/// are suppressed. IPv4-shaped tokens never pin.
 pub fn strong_version(query: &str) -> Option<String> {
     let q = query.to_lowercase();
-    if q.contains("upgrade from")
-        || q.contains("migrate from")
-        || q.contains("migration from")
-        || q.contains("アップグレード")
-        || q.contains("移行")
-    {
+    let migration = (q.contains("upgrade") || q.contains("migrate") || q.contains("moving"))
+        && (q.contains(" from ") || q.contains(" to "));
+    let ja_migration = q.contains("移行") && q.contains("から");
+    if migration || ja_migration {
         return None;
     }
     let toks: Vec<&str> = query.split_whitespace().collect();
+    let is_dotted = |cand: &str| -> bool {
+        let parts: Vec<&str> = cand.split('.').collect();
+        (2..=3).contains(&parts.len())
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == 'x'))
+            && parts[0]
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false)
+    };
     for (i, raw) in toks.iter().enumerate() {
         let t = raw.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ':' | '(' | ')'));
-        // v-prefixed or dotted numeric token.
+        let prev = if i > 0 { Some(toks[i - 1]) } else { None };
+        let prev_product = prev.map(is_product_like).unwrap_or(false);
+        let prev_dotted = prev.map(|p| p.contains('.')).unwrap_or(false);
+        let next_ctx = toks
+            .get(i + 1)
+            .map(|n| {
+                let n = n.to_ascii_lowercase();
+                matches!(
+                    n.trim_matches(|c: char| !c.is_ascii_alphanumeric()),
+                    "docs" | "version" | "release" | "guide" | "api" | "migration" | "changelog"
+                )
+            })
+            .unwrap_or(false);
+        // Dotted with optional v prefix.
         let cand = t
             .strip_prefix(['v', 'V'])
             .filter(|r| {
@@ -116,29 +146,26 @@ pub fn strong_version(query: &str) -> Option<String> {
                     .unwrap_or(false)
             })
             .unwrap_or(t);
-        let dotted = cand.contains('.')
-            && cand
-                .split('.')
-                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == 'x'));
-        if dotted
-            && cand
-                .chars()
-                .next()
-                .map(|c| c.is_ascii_digit())
-                .unwrap_or(false)
-        {
+        if is_dotted(cand) {
             return Some(cand.to_string());
         }
+        // v-prefixed single integer: needs product context either side
+        // ("v8 engine" alone does NOT pin — v8 is itself the product).
         if let Some(rest) = t.strip_prefix(['v', 'V']) {
-            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+            if !rest.is_empty()
+                && rest.chars().all(|c| c.is_ascii_digit())
+                && (prev_product || next_ctx)
+            {
                 return Some(rest.to_string());
             }
         }
-        // Bare major adjacent to a product-like token ("Next.js 16").
+        // Bare major: dotted product immediately before, or capitalized
+        // product not in sentence-start position ("Next.js 16",
+        // "React 18" mid-query; "Many cores 8" / "Chapter 3" rejected).
         if !t.is_empty()
             && t.chars().all(|c| c.is_ascii_digit())
             && i > 0
-            && is_product_like(toks[i - 1])
+            && (prev_dotted || (i >= 2 && prev_product))
         {
             return Some(t.to_string());
         }
@@ -197,6 +224,20 @@ fn expansions(query: &str) -> Vec<String> {
     out
 }
 
+/// ASCII-case-insensitive find on the ORIGINAL string (byte offsets are
+/// char boundaries: matched bytes are ASCII-equal to the needle).
+/// Lowercasing the whole query first would misalign offsets for chars
+/// whose lowercase changes byte length (Kelvin sign U+212A…) — panic.
+fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.is_empty() || hb.len() < nb.len() {
+        return None;
+    }
+    (0..=hb.len() - nb.len())
+        .find(|&i| haystack.is_char_boundary(i) && hb[i..i + nb.len()].eq_ignore_ascii_case(nb))
+}
+
 fn decompose(query: &str) -> Vec<String> {
     let mut out = Vec::new();
     // Semicolon-separated parts.
@@ -211,9 +252,8 @@ fn decompose(query: &str) -> Vec<String> {
             return out;
         }
     }
-    let lower = query.to_lowercase();
     for sep in [" versus ", " vs "] {
-        if let Some(pos) = lower.find(sep) {
+        if let Some(pos) = find_ci(query, sep) {
             let (a, b) = (query[..pos].trim(), query[pos + sep.len()..].trim());
             if !a.is_empty() && !b.is_empty() {
                 out.push(a.to_string());
@@ -225,7 +265,7 @@ fn decompose(query: &str) -> Vec<String> {
     // "A and B" only when both sides look entity-bearing and the whole
     // query is short — avoids splitting prose.
     if query.split_whitespace().count() <= 12 {
-        if let Some(pos) = lower.find(" and ") {
+        if let Some(pos) = find_ci(query, " and ") {
             let (a, b) = (
                 query[..pos].trim().to_string(),
                 query[pos + 5..].trim().to_string(),
@@ -300,6 +340,15 @@ mod tests {
             strong_version("migrate from tokio 0.2 to 1.0").as_deref(),
             None
         );
+        assert_eq!(strong_version("migrate React 17 to 18").as_deref(), None);
+        assert_eq!(strong_version("Upgrade React 17 to 18").as_deref(), None);
+        // IPv4 shapes and product-name v8 must not pin.
+        assert_eq!(
+            strong_version("connect to 192.168.1.1 setup").as_deref(),
+            None
+        );
+        assert_eq!(strong_version("v8 engine javascript").as_deref(), None);
+        assert_eq!(strong_version("Chapter 3 summary").as_deref(), None);
         // Bare trailing integer after a common word: weak, ignored.
         assert_eq!(strong_version("how many cores 8").as_deref(), None);
         assert_eq!(strong_version("async runtime tutorial").as_deref(), None);
@@ -313,6 +362,16 @@ mod tests {
         assert!(plan("error E0308 mismatched types", Mode::Deep).exact);
         assert!(plan("std::sync::Mutex usage", Mode::Deep).exact);
         assert!(!plan("tokio async runtime", Mode::Deep).exact);
+        // Pure-digit tokens are NOT exact (expansions must still fire).
+        assert!(!plan("k8s deployment 2026", Mode::Deep).exact);
+        assert!(plan("k8s deployment 2026", Mode::Deep)
+            .subqueries
+            .iter()
+            .any(|s| s.contains("kubernetes")));
+        // Kelvin-sign / Angstrom lowercase-length traps must not panic
+        // decomposition slicing.
+        let _ = plan("\u{212a} vs axum and tokio", Mode::Deep);
+        let _ = plan("\u{212b} and B", Mode::Deep);
     }
     #[test]
     fn decomposition_and_budgets() {

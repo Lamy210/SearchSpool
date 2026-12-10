@@ -25,8 +25,8 @@ raises recall without any extra LLM/GPU/paid dependency.
     *supplementary* variants; the original query is always executed
     unchanged (never rewrite-replace).
   - budgets: `Mode` gains `Balanced` and `Research` tiers mapping to
-    (count caps, subquery fan-out, overall deadlines) between Fast
-    and Deep. Existing `fast`/`deep` values unchanged (MCP compat).
+    (subquery caps 2/3/4 with one shared overall deadline per mode:
+    Balanced/Deep = deep overall, Research = 1.5x deep overall). Existing `fast`/`deep` values unchanged (MCP compat).
 - Deep/Research execution: planner subqueries (≤3) run against the web
   chain; results fuse through existing RRF (each subquery's list is a
   separate ranked list). Skipped for exact/error-code queries.

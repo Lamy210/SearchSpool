@@ -280,6 +280,23 @@ from crates.io metadata into the fused results. "tokio crates
 documentation" resolved the GitHub repository; its docs.rs link fell
 below the top-12 cut in that run (recorded as-is).
 
+Change 011 expanded golden (215q, rev 3357b67 tree, 2026-12-10/11,
+same throttled SearXNG window — brave empty throughout):
+
+```
+golden: queries=215 ok=80 errors=135 stale_served=0 hit_at10_ok=0.688 hit_at10_all=0.256 official_at10_all=0.256 uniq_domains_mean=3.12 version_match=0/25 latency_ms p50=499 p95=8193 backends_ok=[hex-api=34,npm-api=34,pkg-docs=34,crates-api=31,openalex-api=30,pypi-api=29,arxiv-api=27,osv-api=21,github-api=14,searxng=1]
+golden_by_category docs:     total=130 ok=1  ok_rate=0.008 hit_at10_all=0.000 version_match=0/25
+golden_by_category github:   total=20  ok=14 ok_rate=0.700 hit_at10_ok=0.143
+golden_by_category packages: total=35  ok=35 ok_rate=1.000 hit_at10_ok=0.914
+golden_by_category papers:   total=30  ok=30 ok_rate=1.000 hit_at10_ok=0.700
+```
+
+Official-API categories carried the set again (pkg-docs ok on 34
+package queries). Docs representative rate remains unverified
+(upstream-bound). New arxiv-titled papers queries hit@10 0.700 vs
+0.267 for the original generic papers set — title-specific queries
+match arXiv results far better; indication only (single window).
+
 ## Before/after protocol (for future changes)
 
 1. Record `git rev`, build flags, machine, backend, date.

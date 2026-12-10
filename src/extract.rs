@@ -20,10 +20,12 @@ pub fn extract_pdf_text(bytes: &[u8]) -> String {
     if find_subslice(bytes, b"/Encrypt").is_some() {
         return String::new();
     }
-    const MAX_OUT_CHARS: usize = 2_000_000;
+    // Byte-length cap (O(1) check per stream boundary; counting chars
+    // per iteration was quadratic — review HIGH-1).
+    const MAX_OUT_BYTES: usize = 2_000_000;
     let mut out = String::new();
     let mut i = 0usize;
-    while i + 6 <= bytes.len() && out.chars().count() < MAX_OUT_CHARS {
+    while i + 6 <= bytes.len() && out.len() < MAX_OUT_BYTES {
         if &bytes[i..i + 6] == b"stream" && !bytes[..i].ends_with(b"end") {
             let mut start = i + 6;
             if bytes.get(start) == Some(&b'\r') {
@@ -67,12 +69,14 @@ pub fn extract_pdf_text(bytes: &[u8]) -> String {
 
 /// /Filter names from the dictionary preceding a stream keyword.
 fn stream_filters(before: &[u8]) -> Vec<String> {
-    let window = if before.len() > 4096 {
-        &before[before.len() - 4096..]
-    } else {
-        before
-    };
-    let Some(fpos) = find_subslice(window, b"/Filter") else {
+    // Anchor to the region after the previous `endstream` so a prior
+    // stream's /Filter within the window cannot win (review HIGH-2).
+    let region_start = rfind_subslice(before, b"endstream")
+        .map(|e| e + 9)
+        .unwrap_or(0);
+    let lo = region_start.max(before.len().saturating_sub(4096));
+    let window = &before[lo..];
+    let Some(fpos) = rfind_subslice(window, b"/Filter") else {
         return Vec::new();
     };
     // Parse only the /Filter VALUE: a single /Name, or [/Name ...].
@@ -83,6 +87,11 @@ fn stream_filters(before: &[u8]) -> Vec<String> {
         }
     };
     skip_ws(&mut i);
+    // Indirect reference (/Filter 5 0 R): fail-closed skip sentinel —
+    // never conflated with "no filter" (raw parse).
+    if window.get(i).map(|b| b.is_ascii_digit()).unwrap_or(false) {
+        return vec!["__indirect__".to_string()];
+    }
     let in_array = window.get(i) == Some(&b'[');
     if in_array {
         i += 1;
@@ -115,6 +124,10 @@ fn stream_filters(before: &[u8]) -> Vec<String> {
 
 fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn rfind_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).rposition(|w| w == needle)
 }
 
 /// Trim exactly one trailing EOL sequence (the separator before
@@ -156,10 +169,12 @@ fn inflate_flate(raw: &[u8]) -> Option<Vec<u8>> {
 fn pdf_string_bytes(raw: &[u8]) -> String {
     // UTF-16BE with BOM (common in PDF metadata/hex strings).
     if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
-        let units: Vec<u16> = raw[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
-            .collect();
+        let mut units = Vec::with_capacity(raw.len() / 2);
+        let mut k = 2usize;
+        while k + 1 < raw.len() {
+            units.push(u16::from_be_bytes([raw[k], raw[k + 1]]));
+            k += 2;
+        }
         return String::from_utf16_lossy(&units);
     }
     String::from_utf8_lossy(raw).into_owned()
@@ -1220,12 +1235,15 @@ mod pdf_tests {
     #[test]
     fn many_flate_streams_bounded_by_global_cap() {
         use std::io::Write;
+        // Each stream yields ~120KB of text; 40 streams would produce
+        // ~4.8MB uncapped — the global byte cap must stop near 2MB.
+        let filler = "x".repeat(120_000);
+        let content = format!("BT ({filler}) Tj ET");
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(content.as_bytes()).unwrap();
+        let comp = enc.finish().unwrap();
         let mut pdf = Vec::new();
         for _ in 0..40 {
-            let content = b"BT (filler text here) Tj ET";
-            let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-            enc.write_all(content).unwrap();
-            let comp = enc.finish().unwrap();
             let mut one = Vec::new();
             one.extend_from_slice(b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length ");
             one.extend_from_slice(comp.len().to_string().as_bytes());
@@ -1236,10 +1254,35 @@ mod pdf_tests {
         }
         let text = extract_pdf_text(&pdf);
         assert!(
-            text.chars().count() <= 2_000_000,
-            "{}",
-            text.chars().count()
+            text.len() <= 2_120_000,
+            "global byte cap must bound output, got {}",
+            text.len()
         );
+        assert!(
+            text.len() >= 2_000_000,
+            "cap should actually engage: {}",
+            text.len()
+        );
+    }
+    #[test]
+    fn mixed_filter_two_streams_anchor_to_own_dict() {
+        use std::io::Write;
+        // DCT stream first (must be skipped), then Flate text stream:
+        // the second stream's filter must win over the first's.
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n1 0 obj\n<< /Filter /DCTDecode /Length 24 >>\nstream\n\xff\xd8garbage (NotText) Tj >>\nendstream\nendobj\n");
+        let content = b"BT (RealText) Tj ET";
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(content).unwrap();
+        let comp = enc.finish().unwrap();
+        pdf.extend_from_slice(b"2 0 obj\n<< /Filter /FlateDecode /Length ");
+        pdf.extend_from_slice(comp.len().to_string().as_bytes());
+        pdf.extend_from_slice(b" >>\nstream\n");
+        pdf.extend_from_slice(&comp);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+        let text = extract_pdf_text(&pdf);
+        assert!(text.contains("RealText"), "{text}");
+        assert!(!text.contains("NotText"), "{text}");
     }
     #[test]
     fn literal_string_escapes() {

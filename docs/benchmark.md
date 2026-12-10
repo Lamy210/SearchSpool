@@ -320,11 +320,16 @@ fts_compare ja-word query="並行処理": trigram_hits=10 trigram_p50_ms=0.130 u
 fts_compare build: pages=600 trigram_build_ms=246.6 trigram_db_bytes=2924544 unicode61_build_ms=389.2 unicode61_db_bytes=1392640
 ```
 
-Findings: unicode61 is faster per query and smaller where it works
-(EN), but returns ZERO hits for unspaced Japanese substring/word
-queries (whole sentences tokenize as single tokens) — disqualifying
-for ja. Trigram matches everywhere at ~2-3x unicode61 query cost.
-Naive scan is slowest per query here and unranked. Decision: NO
+Findings: unicode61 is faster per query where it works (EN), but
+returns ZERO hits for unspaced Japanese substring/word queries
+(whole sentences tokenize as single tokens) — disqualifying for ja.
+Trigram matches everywhere at ~2-3x unicode61 query cost. Naive scan
+is slowest per query here and unranked. Caveats: FTS hit counts are
+LIMIT-10-capped OR-semantics while naive counts are uncapped
+AND-semantics (not comparable as recall); db_bytes compare a
+whole-cache DB (pages+zstd+FTS) against a temp FTS-only file; naive
+latency here is L1-warm (pages just inserted), understating cold
+decompress cost (conservative for the FTS claim). Decision: NO
 tokenizer change; trigram (ADR-0003) stands, now measured. Lindera
 (dictionary size) and Tantivy (dep churn/MSRV) remain research-only
 rejects, unmeasured ⚠.

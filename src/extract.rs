@@ -8,6 +8,369 @@ pub struct ExtractedPage {
     pub published: Option<String>,
 }
 
+/// Extract text from a PDF's content streams (change 015): scans for
+/// stream...endstream blocks, reads each stream's dictionary /Filter
+/// (no filter => raw content; sole FlateDecode => inflate; anything
+/// else => stream skipped), and collects Tj / TJ / ' / " strings.
+/// Global extracted-text cap bounds total work regardless of stream
+/// count. No OCR — image-only/encrypted PDFs yield "".
+pub fn extract_pdf_text(bytes: &[u8]) -> String {
+    // Encrypted documents cannot be parsed without the password;
+    // refuse up front rather than emitting garbage (review M1).
+    if find_subslice(bytes, b"/Encrypt").is_some() {
+        return String::new();
+    }
+    // Byte-length cap (O(1) check per stream boundary; counting chars
+    // per iteration was quadratic — review HIGH-1).
+    const MAX_OUT_BYTES: usize = 2_000_000;
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i + 6 <= bytes.len() && out.len() < MAX_OUT_BYTES {
+        if &bytes[i..i + 6] == b"stream" && !bytes[..i].ends_with(b"end") {
+            let mut start = i + 6;
+            if bytes.get(start) == Some(&b'\r') {
+                start += 1;
+            }
+            if bytes.get(start) == Some(&b'\n') {
+                start += 1;
+            }
+            let end = find_subslice(&bytes[start..], b"endstream")
+                .map(|e| start + e)
+                .unwrap_or(bytes.len());
+            let raw = trim_one_eol(&bytes[start..end]);
+            let filters = stream_filters(&bytes[..start]);
+            let content: Option<Vec<u8>> = if filters.is_empty() {
+                // No /Filter: genuinely uncompressed only.
+                Some(raw.to_vec())
+            } else if filters.len() == 1 && filters[0] == "FlateDecode" {
+                inflate_flate(raw)
+            } else {
+                None // DCTDecode/JBIG2/ASCII85/...: not text content we parse
+            };
+            if let Some(content) = content {
+                parse_pdf_content(&content, &mut out);
+            }
+            i = end + 9;
+        } else {
+            i += 1;
+        }
+    }
+    // CID-font garbage guard (review M1): mostly-replacement-char output
+    // is worse than the clear empty-PDF error downstream.
+    let total = out.chars().count();
+    if total > 0 {
+        let bad = out.chars().filter(|c| *c == '\u{FFFD}').count();
+        if bad * 5 > total {
+            return String::new();
+        }
+    }
+    out
+}
+
+/// /Filter names from the dictionary preceding a stream keyword.
+fn stream_filters(before: &[u8]) -> Vec<String> {
+    // Anchor to the region after the previous `endstream` so a prior
+    // stream's /Filter within the window cannot win (review HIGH-2).
+    let region_start = rfind_subslice(before, b"endstream")
+        .map(|e| e + 9)
+        .unwrap_or(0);
+    let lo = region_start.max(before.len().saturating_sub(4096));
+    let window = &before[lo..];
+    let Some(fpos) = rfind_subslice(window, b"/Filter") else {
+        return Vec::new();
+    };
+    // Parse only the /Filter VALUE: a single /Name, or [/Name ...].
+    let mut i = fpos + 7;
+    let skip_ws = |i: &mut usize| {
+        while *i < window.len() && matches!(window[*i], b' ' | b'\t' | b'\n' | b'\r' | 0x0C | 0) {
+            *i += 1;
+        }
+    };
+    skip_ws(&mut i);
+    // Indirect reference (/Filter 5 0 R): fail-closed skip sentinel —
+    // never conflated with "no filter" (raw parse).
+    if window.get(i).map(|b| b.is_ascii_digit()).unwrap_or(false) {
+        return vec!["__indirect__".to_string()];
+    }
+    let in_array = window.get(i) == Some(&b'[');
+    if in_array {
+        i += 1;
+    }
+    let mut out = Vec::new();
+    loop {
+        skip_ws(&mut i);
+        if window.get(i) != Some(&b'/') {
+            break;
+        }
+        let start = i + 1;
+        let mut j = start;
+        while j < window.len() && window[j].is_ascii_alphanumeric() {
+            j += 1;
+        }
+        if j == start {
+            break;
+        }
+        out.push(String::from_utf8_lossy(&window[start..j]).into_owned());
+        i = j;
+        if !in_array {
+            break;
+        }
+        if out.len() >= 4 {
+            break;
+        }
+    }
+    out
+}
+
+fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn rfind_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).rposition(|w| w == needle)
+}
+
+/// Trim exactly one trailing EOL sequence (the separator before
+/// `endstream`), never payload bytes (review LOW).
+fn trim_one_eol(b: &[u8]) -> &[u8] {
+    if b.ends_with(b"\r\n") {
+        &b[..b.len() - 2]
+    } else if b.ends_with(b"\n") || b.ends_with(b"\r") {
+        &b[..b.len() - 1]
+    } else {
+        b
+    }
+}
+
+fn inflate_flate(raw: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    const CAP: u64 = 8 * 1024 * 1024;
+    let mut v = Vec::new();
+    if flate2::read::ZlibDecoder::new(raw)
+        .take(CAP + 1)
+        .read_to_end(&mut v)
+        .is_ok()
+        && !v.is_empty()
+    {
+        return Some(v);
+    }
+    let mut v2 = Vec::new();
+    if flate2::read::DeflateDecoder::new(raw)
+        .take(CAP + 1)
+        .read_to_end(&mut v2)
+        .is_ok()
+        && !v2.is_empty()
+    {
+        return Some(v2);
+    }
+    None
+}
+
+fn pdf_string_bytes(raw: &[u8]) -> String {
+    // UTF-16BE with BOM (common in PDF metadata/hex strings).
+    if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+        let mut units = Vec::with_capacity(raw.len() / 2);
+        let mut k = 2usize;
+        while k + 1 < raw.len() {
+            units.push(u16::from_be_bytes([raw[k], raw[k + 1]]));
+            k += 2;
+        }
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(raw).into_owned()
+}
+
+/// Parse one content stream: collect literal/hex strings shown via
+/// Tj/TJ/'/" operators, newlines on T*/Td/TD. Best-effort by design.
+fn parse_pdf_content(content: &[u8], out: &mut String) {
+    let is_ws = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0C | 0);
+    let mut i = 0usize;
+    let mut pending: Vec<String> = Vec::new();
+    let mut in_array = false;
+    while i < content.len() {
+        let b = content[i];
+        if b == b'%' {
+            while i < content.len() && content[i] != b'\n' && content[i] != b'\r' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'(' {
+            let (s, next) = parse_literal_string(content, i);
+            if in_array {
+                pending.push(s);
+            } else {
+                pending = vec![s];
+            }
+            i = next;
+            continue;
+        }
+        if b == b'<' && content.get(i + 1) == Some(&b'<') {
+            // Dictionary (e.g. marked-content properties): skip to '>>'.
+            match find_subslice(&content[i + 2..], b">>") {
+                Some(rel) => {
+                    i = i + 2 + rel + 2;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        if b == b'>' {
+            i += 1;
+            continue;
+        }
+        if b == b'<' && content.get(i + 1) != Some(&b'<') {
+            match content[i + 1..].iter().position(|&c| c == b'>') {
+                Some(rel) => {
+                    let hex: Vec<u8> = content[i + 1..i + 1 + rel]
+                        .iter()
+                        .filter(|c| c.is_ascii_hexdigit())
+                        .cloned()
+                        .collect();
+                    let mut bytes = Vec::new();
+                    let mut hex = hex;
+                    if hex.len() % 2 == 1 {
+                        hex.push(b'0');
+                    }
+                    let mut j = 0;
+                    while j + 1 < hex.len() {
+                        let hi = (hex[j] as char).to_digit(16).unwrap_or(0) as u8;
+                        let lo = (hex[j + 1] as char).to_digit(16).unwrap_or(0) as u8;
+                        bytes.push((hi << 4) | lo);
+                        j += 2;
+                    }
+                    let s = pdf_string_bytes(&bytes);
+                    if in_array {
+                        pending.push(s);
+                    } else {
+                        pending = vec![s];
+                    }
+                    i = i + 1 + rel + 1;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        if b == b'[' {
+            in_array = true;
+            pending.clear();
+            i += 1;
+            continue;
+        }
+        if b == b']' {
+            in_array = false;
+            i += 1;
+            continue;
+        }
+        if is_ws(b) {
+            i += 1;
+            continue;
+        }
+        // Operator token (letters, *, ', ").
+        let start = i;
+        while i < content.len()
+            && !is_ws(content[i])
+            && !matches!(content[i], b'(' | b'<' | b'[' | b']' | b'>' | b'%')
+        {
+            i += 1;
+        }
+        if i == start {
+            // Delimiter not handled above: guarantee progress.
+            i += 1;
+            continue;
+        }
+        let op = &content[start..i];
+        match op {
+            b"Tj" | b"'" | b"\"" => {
+                if !pending.is_empty() {
+                    out.push_str(&pending.join(" "));
+                    out.push('\n');
+                    pending.clear();
+                }
+            }
+            b"TJ" => {
+                if !pending.is_empty() {
+                    out.push_str(&pending.join(""));
+                    out.push('\n');
+                    pending.clear();
+                }
+            }
+            b"T*" | b"Td" | b"TD" => {
+                out.push('\n');
+                pending.clear();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Parse a PDF literal string starting at `(`; returns (text, next index).
+fn parse_literal_string(b: &[u8], mut i: usize) -> (String, usize) {
+    i += 1; // consume (
+    let mut depth = 1usize;
+    let mut out: Vec<u8> = Vec::new();
+    while i < b.len() {
+        match b[i] {
+            b'\\' => {
+                i += 1;
+                match b.get(i) {
+                    Some(b'n') => out.push(b'\n'),
+                    Some(b'r') => out.push(b'\r'),
+                    Some(b't') => out.push(b'\t'),
+                    Some(b'b') => out.push(0x08),
+                    Some(b'f') => out.push(0x0C),
+                    Some(c @ (b'(' | b')' | b'\\')) => out.push(*c),
+                    Some(c) => {
+                        if c.is_ascii_digit() {
+                            let mut val: u32 = (*c - b'0') as u32;
+                            for _ in 0..2 {
+                                match b.get(i + 1) {
+                                    Some(d) if d.is_ascii_digit() => {
+                                        val = val * 8 + (*d - b'0') as u32;
+                                        i += 1;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            out.push(val as u8);
+                        } else if *c == b'\r' {
+                            // Line continuation "\<CRLF>": emit nothing,
+                            // consume the LF of the pair too.
+                            if b.get(i + 1) == Some(&b'\n') {
+                                i += 1;
+                            }
+                        } else if *c == b'\n' {
+                            // Line continuation "\<LF>": emit nothing.
+                        } else {
+                            out.push(*c);
+                        }
+                    }
+                    None => {}
+                }
+                i += 1;
+            }
+            b'(' => {
+                depth += 1;
+                out.push(b'(');
+                i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    break;
+                }
+                out.push(b')');
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    (pdf_string_bytes(&out), i)
+}
+
 /// Extract main content as markdown-ish plain text.
 /// Primary: dom_smoothie (Readability port). Fallback: strip boilerplate
 /// tags and take <main>/<article>/body. Code blocks, tables and headings
@@ -807,5 +1170,133 @@ mod tests {
         let html = "<html><body><article><table><tr><td>a</td><td>1</td></tr><tr><td>b</td><td>2</td></tr></table><p>Some explanatory paragraph about the table contents here.</p></article></body></html>";
         let ex = extract_html(html, "https://example.com/t");
         assert!(ex.text.contains("a | 1"), "text: {}", ex.text);
+    }
+}
+
+#[cfg(test)]
+mod pdf_tests {
+    use super::*;
+    fn pdf_with_stream(stream: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(b"%PDF-1.4\n1 0 obj\n<< /Length ");
+        v.extend_from_slice(stream.len().to_string().as_bytes());
+        v.extend_from_slice(b" >>\nstream\n");
+        v.extend_from_slice(stream);
+        v.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+        v
+    }
+    #[test]
+    fn extracts_tj_and_tj_array_uncompressed() {
+        let content = b"BT (Hello) Tj [(Wor) 10 (ld)] TJ (again) ' ET";
+        let pdf = pdf_with_stream(content);
+        let text = extract_pdf_text(&pdf);
+        assert!(text.contains("Hello"), "{text}");
+        assert!(text.contains("World"), "{text}");
+        assert!(text.contains("again"), "{text}");
+    }
+    #[test]
+    fn extracts_flate_stream_and_hex() {
+        use std::io::Write;
+        let content = b"BT <48656C6C6F> Tj (flate) Tj ET";
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(content).unwrap();
+        let comp = enc.finish().unwrap();
+        // Real FlateDecode streams declare /Filter in the dict.
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length ");
+        pdf.extend_from_slice(comp.len().to_string().as_bytes());
+        pdf.extend_from_slice(b" >>\nstream\n");
+        pdf.extend_from_slice(&comp);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+        let text = extract_pdf_text(&pdf);
+        assert!(text.contains("Hello"), "{text}");
+        assert!(text.contains("flate"), "{text}");
+    }
+    #[test]
+    fn dict_and_binary_streams_do_not_hang_or_leak() {
+        // C1 regression: '<<' dicts and stray '>' must not hang.
+        let content = b"BT << /Lang (en) >> BDC (MarkedText) Tj >> ET";
+        let text = extract_pdf_text(&pdf_with_stream(content));
+        assert!(text.contains("MarkedText"), "{text}");
+        // DCTDecode (image) stream: skipped entirely, no garbage text.
+        let mut img = Vec::new();
+        img.extend_from_slice(b"%PDF-1.4\n1 0 obj\n<< /Filter /DCTDecode /Length 20 >>\nstream\n");
+        img.extend_from_slice(b"\xff\xd8garbage (NotText) Tj >> more");
+        img.extend_from_slice(b"\nendstream\nendobj\n");
+        let text2 = extract_pdf_text(&img);
+        assert!(!text2.contains("NotText"), "{text2}");
+    }
+    #[test]
+    fn encrypted_pdf_yields_empty() {
+        let mut pdf = pdf_with_stream(b"BT (Secret) Tj ET");
+        pdf.extend_from_slice(b" trailer << /Encrypt 2 0 R >>");
+        assert_eq!(extract_pdf_text(&pdf), "");
+    }
+    #[test]
+    fn many_flate_streams_bounded_by_global_cap() {
+        use std::io::Write;
+        // Each stream yields ~120KB of text; 40 streams would produce
+        // ~4.8MB uncapped — the global byte cap must stop near 2MB.
+        let filler = "x".repeat(120_000);
+        let content = format!("BT ({filler}) Tj ET");
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(content.as_bytes()).unwrap();
+        let comp = enc.finish().unwrap();
+        let mut pdf = Vec::new();
+        for _ in 0..40 {
+            let mut one = Vec::new();
+            one.extend_from_slice(b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length ");
+            one.extend_from_slice(comp.len().to_string().as_bytes());
+            one.extend_from_slice(b" >>\nstream\n");
+            one.extend_from_slice(&comp);
+            one.extend_from_slice(b"\nendstream\nendobj\n");
+            pdf.extend_from_slice(&one);
+        }
+        let text = extract_pdf_text(&pdf);
+        assert!(
+            text.len() <= 2_120_000,
+            "global byte cap must bound output, got {}",
+            text.len()
+        );
+        assert!(
+            text.len() >= 2_000_000,
+            "cap should actually engage: {}",
+            text.len()
+        );
+    }
+    #[test]
+    fn mixed_filter_two_streams_anchor_to_own_dict() {
+        use std::io::Write;
+        // DCT stream first (must be skipped), then Flate text stream:
+        // the second stream's filter must win over the first's.
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n1 0 obj\n<< /Filter /DCTDecode /Length 24 >>\nstream\n\xff\xd8garbage (NotText) Tj >>\nendstream\nendobj\n");
+        let content = b"BT (RealText) Tj ET";
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(content).unwrap();
+        let comp = enc.finish().unwrap();
+        pdf.extend_from_slice(b"2 0 obj\n<< /Filter /FlateDecode /Length ");
+        pdf.extend_from_slice(comp.len().to_string().as_bytes());
+        pdf.extend_from_slice(b" >>\nstream\n");
+        pdf.extend_from_slice(&comp);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+        let text = extract_pdf_text(&pdf);
+        assert!(text.contains("RealText"), "{text}");
+        assert!(!text.contains("NotText"), "{text}");
+    }
+    #[test]
+    fn literal_string_escapes() {
+        let content: Vec<u8> = [
+            b"BT (a ".as_slice(),
+            &[92u8],
+            b"120 b ".as_slice(),
+            &[92u8],
+            b"(c".as_slice(),
+            &[92u8],
+            b")) Tj ET".as_slice(),
+        ]
+        .concat();
+        let text = extract_pdf_text(&pdf_with_stream(&content));
+        assert!(text.contains("a P b (c)"), "{text}");
     }
 }

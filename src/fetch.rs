@@ -885,20 +885,24 @@ impl Fetcher {
                 }
                 body.extend_from_slice(&chunk);
             }
-            let is_html = ctype.contains("text/html") || ctype.contains("application/xhtml");
+            let ctype_l = ctype.to_ascii_lowercase();
+            let is_html = ctype_l.contains("text/html") || ctype_l.contains("application/xhtml");
             let ok_text = is_html
-                || ctype.contains("text/plain")
-                || ctype.contains("text/markdown")
-                || ctype.contains("application/json")
+                || ctype_l.contains("text/plain")
+                || ctype_l.contains("text/markdown")
+                || ctype_l.contains("application/json")
                 // YAML specs (OpenAPI) are plain text; still size-capped
                 // and served as untrusted data like any other text type.
-                || ctype.contains("text/yaml")
-                || ctype.contains("application/yaml")
-                || ctype.contains("application/x-yaml")
+                || ctype_l.contains("text/yaml")
+                || ctype_l.contains("application/yaml")
+                || ctype_l.contains("application/x-yaml")
+                // PDF: bytes pass through untouched (extractor handles
+                // streams); still decoded-size capped like everything.
+                || ctype_l.contains("application/pdf")
                 // XML text (sitemaps for docs discovery, Atom/RSS):
                 // still size-capped and served as untrusted data.
-                || ctype.contains("application/xml")
-                || ctype.contains("text/xml");
+                || ctype_l.contains("application/xml")
+                || ctype_l.contains("text/xml");
             if !ok_text && !ctype.is_empty() {
                 return Err(format!(
                     "unsupported content type: {}",

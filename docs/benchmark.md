@@ -220,6 +220,43 @@ passed; kernel flock arbitration verified sound (same-process second
 fd blocks); temp dirs uniquified (pid+counter+timestamp) against
 pid-reuse/leftover collisions. Totals now 71 unit + 26 integration.
 
+Change 006 planner rerun (2026-12-10, same local SearXNG/brave conditions):
+
+```
+golden: queries=110 ok=40 errors=70 stale_served=0 hit_at10_ok=0.400 hit_at10_all=0.145 version_match=0/10 latency_ms p50=499 p95=13383 backends_ok=[crates-api=15,hex-api=15,npm-api=15,openalex-api=15,pypi-api=13,osv-api=8,github-api=6,searxng=5]
+golden_by_category docs:     total=70 ok=4  ok_rate=0.057 hit_at10_all=0.000 version_match=0/10
+golden_by_category github:   total=10 ok=6  ok_rate=0.600 hit_at10_ok=0.000
+golden_by_category packages: total=15 ok=15 ok_rate=1.000 hit_at10_ok=0.800
+golden_by_category papers:   total=15 ok=15 ok_rate=1.000 hit_at10_ok=0.267
+```
+
+vs change-005 run (ok=36, docs 0/70): ok rose to 40 with docs 4/70 in
+the same throttled window (searxng ok=5) — a single-run correlation,
+NOT a controlled A/B attribution to the planner (upstream behaviour
+varies minute to minute); packages/papers/github unchanged. Cost:
+p95 latency rose 6.9s->13.4s, BREACHING the 10s deep overall budget
+because subqueries each got a full deadline (review H2, fixed after
+this run with one shared wrapper deadline; rerun recorded below).
+Docs representative rate remains upstream-bound/unverified. BM25F title
+weight verified at fixture level only (title-beats-body unit test);
+no corpus claim made.
+
+Post-review-fix rerun (shared wrapper deadline, provenance fixes;
+2026-12-10, same throttled window variance):
+
+```
+golden: queries=110 ok=36 errors=74 stale_served=0 hit_at10_ok=0.444 hit_at10_all=0.145 version_match=0/10 latency_ms p50=499 p95=12370 backends_ok=[crates-api=15,hex-api=15,npm-api=15,openalex-api=15,pypi-api=13,osv-api=8,github-api=6,arxiv-api=3]
+golden_by_category docs:     total=70 ok=0  ok_rate=0.000 hit_at10_all=0.000 version_match=0/10
+golden_by_category github:   total=10 ok=6  ok_rate=0.600 hit_at10_ok=0.000
+golden_by_category packages: total=15 ok=15 ok_rate=1.000 hit_at10_ok=0.800
+golden_by_category papers:   total=15 ok=15 ok_rate=1.000 hit_at10_ok=0.267
+```
+
+ok returned to 36 (docs 0/70 this window) — confirming the previous
+run's docs=4 was upstream variance, not a planner effect. Latency
+p95 12.4s includes per-result redirect resolution in the harness;
+the search itself is now bounded by one shared mode deadline.
+
 ## Before/after protocol (for future changes)
 
 1. Record `git rev`, build flags, machine, backend, date.

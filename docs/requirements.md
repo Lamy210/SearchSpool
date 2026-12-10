@@ -77,6 +77,16 @@ Unverified items are never reported as passed.
 | Release workflow SHA pinning | ✅ file | every third-party Action pinned to full SHA in ci.yml+release.yml (attest pin unchanged); rust-toolchain steps carry explicit `toolchain:` (SHA ref cannot encode it) | YAML parsed (ruby psych); tag↔version + bench-smoke steps unchanged | first-tag execution still unverified until alpha tag |
 | Alpha prep `0.1.0-alpha.1` | 🟡 prep only | version bump (+MCP server version), `CHANGELOG.md`, alpha-vs-formal gate table (`docs/release.md`), claims check (`docs/performance.md`) | `cargo test` green at bumped version | tag/publish only after merge + green main CI (not done by design) |
 
+## Intelligent Planner (change 006, 2026-12-10)
+
+| Task | Status | Implementation | Acceptance tests | Measurement |
+|---|---|---|---|---|
+| Rule-based planner (intent/freshness/exact/version) | ✅ | `src/planner.rs`: Context7-style strong-version rules, freshness cues, exactness (quotes/error codes/`::`), EN/JA expansion table, decomposition (vs/;/and-entity), mode budgets Fast1/Balanced2/Deep3/Research4 | unit: version rules, signals, decomposition, expansions | golden rerun in benchmark.md |
+| Mode tiers Balanced/Research | ✅ | `Mode` additive variants (fast/deep unchanged); deep fan-out shared, planner budget differs | integration: `deep_planner_decomposes_compound_query` | — |
+| Deep subquery fan-out + RRF fusion | ✅ | wrapper executes original + supplementary subqueries via inner, fuses, caches under original key; exact queries never decompose | integration above (trace `planner:subqueries=N`) | golden rerun |
+| Local FTS fallback | ✅ | total web failure + no stale entry → policy-checked fresh FTS pages, marked `[local-fts-fallback]` | integration: `local_fts_fallback_when_web_backends_dead`; freshness suppresses search stale (`fresh_query_never_serves_stale_search`) | mock-verified |
+| BM25F title weights | ✅ | `bm25(pages_fts, 0.0, 2.0, 1.0)` in `search_pages` | unit: `fts_title_match_outranks_body_match` | fixture-only direction check; corpus sweep pending |
+
 ## Functional requirements (summary)
 
 Web search with ranked/deduped/attributed results ✅ · batch search with

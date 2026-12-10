@@ -28,7 +28,7 @@ pub struct WebSearchParams {
     pub category: Option<String>,
     #[schemars(description = "Language code e.g. en, ja (optional)")]
     pub language: Option<String>,
-    #[schemars(description = "fast (default, first good backend) or deep (parallel fusion)")]
+    #[schemars(description = "fast (default) | balanced | deep | research (planner tiers)")]
     pub mode: Option<String>,
     #[schemars(description = "Output token budget (default 1500)")]
     pub token_budget: Option<usize>,
@@ -46,7 +46,7 @@ pub struct BatchSearchParams {
     pub category: Option<String>,
     #[schemars(description = "Language code e.g. en, ja (optional)")]
     pub language: Option<String>,
-    #[schemars(description = "fast (default) or deep")]
+    #[schemars(description = "fast (default) | balanced | deep | research")]
     pub mode: Option<String>,
     #[schemars(description = "Token budget per query; batch total capped ~12k")]
     pub token_budget: Option<usize>,
@@ -78,7 +78,7 @@ const CATEGORIES: &[&str] = &[
     "packages",
     "package",
 ];
-const MODES: &[&str] = &["fast", "deep", "thorough"];
+const MODES: &[&str] = &["fast", "balanced", "deep", "thorough", "research"];
 
 fn check_category_mode(category: &Option<String>, mode: &Option<String>) -> Result<(), McpError> {
     if let Some(c) = category {
@@ -92,7 +92,7 @@ fn check_category_mode(category: &Option<String>, mode: &Option<String>) -> Resu
     if let Some(m) = mode {
         if !MODES.contains(&m.to_ascii_lowercase().as_str()) {
             return Err(McpError::invalid_params(
-                format!("unknown mode '{m}' (use fast|deep)"),
+                format!("unknown mode '{m}' (use fast|balanced|deep|research)"),
                 None,
             ));
         }
@@ -315,6 +315,33 @@ pub fn http_request_allowed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mode_allowlist_includes_planner_tiers() {
+        // B1 regression: balanced/research must pass the MCP boundary
+        // and parse to the planner modes (old values unchanged).
+        for m in ["fast", "deep", "thorough", "balanced", "research"] {
+            assert!(
+                check_category_mode(&None, &Some(m.to_string())).is_ok(),
+                "mode {m} must be accepted"
+            );
+            if m != "fast" {
+                assert_ne!(
+                    crate::model::Mode::parse(Some(m)),
+                    crate::model::Mode::Fast,
+                    "mode {m} must not collapse to Fast"
+                );
+            }
+        }
+        assert_eq!(
+            crate::model::Mode::parse(Some("balanced")),
+            crate::model::Mode::Balanced
+        );
+        assert_eq!(
+            crate::model::Mode::parse(Some("research")),
+            crate::model::Mode::Research
+        );
+        assert!(check_category_mode(&None, &Some("turbo".to_string())).is_err());
+    }
     fn hosts() -> Vec<String> {
         vec!["127.0.0.1:8765".into(), "localhost:8765".into()]
     }

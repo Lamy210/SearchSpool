@@ -186,7 +186,7 @@ searchspool stats     # JSON metrics: cache/flight/backend/pool/RSS/tokens (no q
 
 | Tool | Purpose |
 | --- | --- |
-| `web_search` | Search the web. ≤1,500-token default output; category auto-inferred when omitted, `doc_version` pins versioned docs, `fast` adaptive sequential or `deep` parallel fusion with early exit. |
+| `web_search` | Search the web. ≤1,500-token default output; category auto-inferred when omitted, `doc_version` pins versioned docs, `fast` adaptive sequential; `balanced`/`deep`/`research` planner tiers (rule-based subquery expansion within one shared deadline) with parallel fusion and early exit; local FTS fallback when all web backends fail. |
 | `batch_search` | 1–32 queries in parallel (results in query order; ~12k-token total cap); identical queries coalesce to one upstream call. |
 | `web_fetch` | Fetch a URL as clean text; with `query`, returns the most relevant sections within `token_budget`, paged via `offset`. Content is wrapped as untrusted data. |
 | `cache_stats` | Local cache/backend diagnostics. |
@@ -203,7 +203,7 @@ random delimiter. Details and honest residual risks: `docs/security.md`,
 
 ## Status
 
-Pre-1.0 (v0.1.0-alpha.1 prep). 97 automated tests pass; offline bench and MCP
+Pre-1.0 (v0.1.0-alpha.1 prep). 106 automated tests pass; offline bench and MCP
 stdio/HTTP smoke tests measured (see `docs/benchmark.md`). Not yet measured:
 live fast-search P95 against a real SearXNG instance, 24 h soak, golden-set
 web nDCG (roadmap P1).

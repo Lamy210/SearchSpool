@@ -35,6 +35,11 @@ cut after this change merges and `main` CI is green.
   smoke per host arch, SBOM (cargo-cyclonedx, pinned), SHA256SUMS,
   `actions/attest` provenance; every third-party Action SHA-pinned.
 
+- Intelligent Search Planner (rule-based, no LLM): freshness/exactness
+  signals, Context7-style version pins, EN/JA expansions, query
+  decomposition; `balanced`/`research` mode tiers; local FTS fallback
+  when all web backends fail; BM25F title-weighted local search.
+
 ### Security
 
 - SSRF-guarded fetching (resolve-all + pin, per-hop revalidation,

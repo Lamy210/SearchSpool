@@ -299,6 +299,7 @@ pub fn version_match(
     }) || resolved_urls.iter().any(|u| contains_version(u, version))
 }
 
+#[allow(clippy::too_many_arguments)] // bench-section flags orchestration
 pub async fn run_bench(
     engine: std::sync::Arc<Engine>,
     live_search: Option<&str>,

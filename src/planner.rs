@@ -397,6 +397,40 @@ mod tests {
         assert_eq!(prf_expansion(&thin, "tokio async"), None);
     }
     #[test]
+    fn prf_expansion_excludes_stopwords() {
+        use crate::model::SearchResult;
+        // Stopwords (>= 4 chars, so the length floor alone does not
+        // filter them) dominate raw frequency; they must still never
+        // be picked, while real terms survive.
+        let hits = vec![
+            SearchResult::new(
+                "https://a.example/1",
+                "with this that from your guide",
+                "with this that from your runtime tasks scheduling",
+                "searxng",
+            ),
+            SearchResult::new(
+                "https://b.example/2",
+                "with from your docs",
+                "runtime tasks executor futures reactor",
+                "searxng",
+            ),
+        ];
+        let exp = prf_expansion(&hits, "tokio").expect("expansion terms");
+        let terms: Vec<&str> = exp.split(' ').collect();
+        assert!(terms.len() >= 2, "{exp}");
+        for stop in ["with", "this", "that", "from", "your", "docs"] {
+            assert!(
+                !terms.contains(&stop),
+                "stopword {stop} leaked into expansion: {exp}"
+            );
+        }
+        assert!(
+            terms.iter().any(|t| ["runtime", "tasks"].contains(t)),
+            "{exp}"
+        );
+    }
+    #[test]
     fn version_rules_context7_style() {
         assert_eq!(strong_version("Next.js 16 docs").as_deref(), Some("16"));
         assert_eq!(

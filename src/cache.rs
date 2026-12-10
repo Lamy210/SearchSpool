@@ -754,6 +754,27 @@ impl SearchCache {
                     "UPDATE pages SET fetched_at=?1, expires_at=?2, etag=COALESCE(?4,etag), last_modified=COALESCE(?5,last_modified), provider=?6, policy_fp=?7, vary=COALESCE(?8,vary), must_revalidate=?9 WHERE canonical=?3",
                     params![now, now + ttl_secs, canonical, etag, last_modified, provider, policy_fp, vary, i64::from(must_revalidate)],
                 );
+                // Re-chunk FTS rows (review MEDIUM-1): identical-content
+                // re-puts must migrate legacy whole-page rows to chunked
+                // rows instead of leaving them forever. Title capped for
+                // the index (amplification guard, review LOW).
+                let fts_title: String = title.chars().take(500).collect();
+                let _ = conn.execute(
+                    "DELETE FROM pages_fts WHERE canonical=?1",
+                    params![canonical],
+                );
+                let chunks = chunk_text(text);
+                let chunks = if chunks.is_empty() {
+                    vec![String::new()]
+                } else {
+                    chunks
+                };
+                for chunk in chunks {
+                    let _ = conn.execute(
+                        "INSERT INTO pages_fts(canonical,title,text) VALUES(?1,?2,?3)",
+                        params![canonical, fts_title, chunk],
+                    );
+                }
                 // Release the DB lock BEFORE re-reading the row (the mutex
                 // is not reentrant — querying under the held lock deadlocks).
                 drop(conn);
@@ -790,11 +811,25 @@ impl SearchCache {
                     failed = true;
                 }
                 // Section-level FTS rows (change 012): one row per chunk
-                // (title repeated so BM25F title weight applies per chunk).
-                for chunk in chunk_text(text) {
+                // (title repeated so BM25F title weight applies per chunk;
+                // title capped against index amplification from poisoned
+                // pages). Empty text still gets a title-only row.
+                let fts_title: String = title.chars().take(500).collect();
+                let chunks = chunk_text(text);
+                if chunks.len() >= 64 {
+                    tracing::warn!(
+                        "page index truncated at 64 chunks for {canonical}; tail unindexed"
+                    );
+                }
+                let chunks = if chunks.is_empty() {
+                    vec![String::new()]
+                } else {
+                    chunks
+                };
+                for chunk in chunks {
                     if let Err(e) = tx.execute(
                         "INSERT INTO pages_fts(canonical,title,text) VALUES(?1,?2,?3)",
-                        params![canonical, title, chunk],
+                        params![canonical, fts_title, chunk],
                     ) {
                         tracing::warn!("page cache FTS insert failed: {e}");
                         failed = true;
@@ -870,10 +905,26 @@ impl SearchCache {
         // BM25F-style field weights (change 006): columns are
         // (canonical UNINDEXED, title, text) — a title hit is a much
         // stronger signal than a body hit, hence weight 2.0 vs 1.0.
+        // GROUP BY canonical with MIN(bm25) keeps each page's best chunk
+        // (review HIGH-1: row-wise LIMIT *4 starves when one page has
+        // up to 64 chunk rows). Fallback below if the grouped query is
+        // unavailable on this SQLite build.
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT canonical FROM pages_fts WHERE pages_fts MATCH ?1 GROUP BY canonical ORDER BY MIN(bm25(pages_fts, 0.0, 2.0, 1.0)) LIMIT ?2",
+        ) {
+            let rows = stmt.query_map(params![expr, limit as i64], |r| r.get::<_, String>(0));
+            if let Ok(rows) = rows {
+                // Any row error (e.g. bm25-in-aggregate unsupported on
+                // this SQLite build) falls through to the over-fetch path.
+                let collected: Result<Vec<String>, _> = rows.collect();
+                if let Ok(v) = collected {
+                    return v;
+                }
+            }
+        }
         let mut stmt = match conn.prepare("SELECT canonical FROM pages_fts WHERE pages_fts MATCH ?1 ORDER BY bm25(pages_fts, 0.0, 2.0, 1.0) LIMIT ?2") { Ok(s) => s, Err(_) => return vec![] };
-        // Over-fetch then dedup canonicals (chunk rows share canonicals;
-        // best chunk's BM25 rank wins by row order).
-        let fetch_limit = (limit * 4).max(limit);
+        // Fallback: over-fetch (64x, capped) then dedup canonicals.
+        let fetch_limit = (limit * 64).min(1024).max(limit);
         let rows = stmt.query_map(params![expr, fetch_limit as i64], |r| r.get::<_, String>(0));
         match rows {
             Ok(rows) => {
@@ -1016,6 +1067,42 @@ mod tests {
         assert!(cs.len() <= 64);
         // Empty/whitespace-only -> no chunks.
         assert!(chunk_text("  \n\n ").is_empty());
+    }
+    #[test]
+    fn search_pages_many_chunk_page_does_not_starve_others() {
+        // HIGH-1 regression: a 64-chunk title-hit page must not crowd
+        // out other pages when limit is small.
+        let c = SearchCache::open_in_memory().unwrap();
+        let filler = "word ".repeat(400);
+        let big_body = (0..80)
+            .map(|_| filler.clone())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let u1 = "https://example.com/big";
+        let u2 = "https://example.com/small";
+        c.put_page(
+            u1,
+            &crate::urlutil::canonicalize(u1),
+            "quixoticterm handbook",
+            &big_body,
+            b"raw1",
+            3600,
+        );
+        c.put_page(
+            u2,
+            &crate::urlutil::canonicalize(u2),
+            "Other",
+            "quixoticterm mentioned once here",
+            b"raw2",
+            3600,
+        );
+        let hits = c.search_pages("quixoticterm", 2);
+        assert_eq!(hits.len(), 2, "both pages must return: {hits:?}");
+        assert!(
+            hits.contains(&crate::urlutil::canonicalize(u1))
+                && hits.contains(&crate::urlutil::canonicalize(u2)),
+            "64-chunk page must not starve the second page: {hits:?}"
+        );
     }
     #[test]
     fn search_pages_dedups_chunk_rows() {

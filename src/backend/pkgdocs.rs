@@ -156,6 +156,29 @@ fn valid_name(name: &str, eco: &str) -> bool {
     }
 }
 
+/// Synthesized versioned doc URL (review MEDIUM-2): only dotted-exact
+/// versions (numeric dotted segments) are interpolated for
+/// crates/npm/hex — bare majors and `1.2.x` would 404. PyPI is exempt:
+/// its versioned endpoint is validated by the 404->latest fallback.
+fn versioned_doc_url(eco: &str, name: &str, ver: &str) -> Option<String> {
+    let dotted_exact = ver.split('.').count() >= 2
+        && ver
+            .split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    if !dotted_exact {
+        return None;
+    }
+    match eco {
+        "crates" => Some(format!("https://docs.rs/{name}/{ver}")),
+        "npm" => Some(format!(
+            "https://www.npmjs.com/package/{}/v/{ver}",
+            name.replace('/', "%2F")
+        )),
+        "hex" => Some(format!("https://hexdocs.pm/{name}/{ver}/")),
+        _ => None,
+    }
+}
+
 fn push_url(out: &mut Vec<SearchResult>, url: &str, title: String, eco: &str) {
     let u = url.trim();
     if let Ok(mut parsed) = url::Url::parse(u) {
@@ -326,12 +349,9 @@ impl PkgDocsBackend {
                     push_url(out, &clean_repo_url(r), format!("{nm} repository"), eco);
                 }
                 if let Some(ver) = version {
-                    push_url(
-                        out,
-                        &format!("https://docs.rs/{nm}/{ver}"),
-                        format!("{nm} {ver} documentation"),
-                        eco,
-                    );
+                    if let Some(u) = versioned_doc_url("crates", nm, ver) {
+                        push_url(out, &u, format!("{nm} {ver} documentation"), eco);
+                    }
                 }
             }
             "npm" => {
@@ -345,12 +365,9 @@ impl PkgDocsBackend {
                     push_url(out, h, format!("{name} homepage"), eco);
                 }
                 if let Some(ver) = version {
-                    push_url(
-                        out,
-                        &format!("https://www.npmjs.com/package/{enc}/v/{ver}"),
-                        format!("{name} {ver}"),
-                        eco,
-                    );
+                    if let Some(u) = versioned_doc_url("npm", name, ver) {
+                        push_url(out, &u, format!("{name} {ver}"), eco);
+                    }
                 }
                 if let Some(r) = &v.repository {
                     if !r.url().is_empty() {
@@ -432,12 +449,9 @@ impl PkgDocsBackend {
                     push_url(out, &v.meta.links[k], format!("{name} {kind}"), eco);
                 }
                 if let Some(ver) = version {
-                    push_url(
-                        out,
-                        &format!("https://hexdocs.pm/{name}/{ver}/"),
-                        format!("{name} {ver} documentation"),
-                        eco,
-                    );
+                    if let Some(u) = versioned_doc_url("hex", name, ver) {
+                        push_url(out, &u, format!("{name} {ver} documentation"), eco);
+                    }
                 }
             }
             _ => {}
@@ -567,6 +581,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v.repository.unwrap().url(), "https://github.com/a/b");
+    }
+    #[test]
+    fn versioned_doc_url_requires_dotted_exact() {
+        assert_eq!(
+            versioned_doc_url("crates", "serde", "1.0.219").as_deref(),
+            Some("https://docs.rs/serde/1.0.219")
+        );
+        assert_eq!(versioned_doc_url("crates", "serde", "16"), None);
+        assert_eq!(
+            versioned_doc_url("npm", "react", "19.1.0").as_deref(),
+            Some("https://www.npmjs.com/package/react/v/19.1.0")
+        );
+        assert_eq!(
+            versioned_doc_url("npm", "@scope/pkg", "2.0.1").as_deref(),
+            Some("https://www.npmjs.com/package/@scope%2Fpkg/v/2.0.1")
+        );
+        assert_eq!(versioned_doc_url("hex", "ecto", "3.12.x"), None);
+        assert_eq!(versioned_doc_url("pypi", "django", "5.0"), None);
     }
     #[test]
     fn push_url_rejects_non_http() {

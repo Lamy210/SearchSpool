@@ -27,3 +27,12 @@ are never cached.
 SQLite mutex serialises short transactions (extraction/fetch dominate
 latency anyway). FTS ranking is a *fusion input*, not the primary
 ranker, so trigram BM25 weaknesses are bounded.
+
+
+## Addendum (2026-12-11, change 013 measurements)
+
+`bench --fts-compare` on a 600-page mixed en/ja corpus: unicode61 is
+faster/smaller for EN but returns zero hits for unspaced Japanese
+substring queries; trigram matches everywhere. Decision: keep
+trigram + chunked indexing (change 012). See docs/benchmark.md
+(change 013 section) for the full table.

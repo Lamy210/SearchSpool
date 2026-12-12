@@ -215,62 +215,553 @@ struct GoldenEntry {
 fn golden_set() -> Vec<GoldenEntry> {
     vec![
         // EN-DOCS (15)
-        GoldenEntry { id: "en-docs-01", query: "tokio async runtime", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://docs.rs/tokio", 3), ("https://tokio.rs/", 3), ("https://rust-lang.github.io/async-book/", 2), ("https://docs.rs/tokio/latest/tokio/runtime/", 3)] },
-        GoldenEntry { id: "en-docs-02", query: "serde json serialization rust", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://docs.rs/serde_json", 3), ("https://serde.rs/", 3), ("https://docs.rs/serde", 2)] },
-        GoldenEntry { id: "en-docs-03", query: "axum web framework routing", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://docs.rs/axum", 3), ("https://github.com/tokio-rs/axum", 2)] },
-        GoldenEntry { id: "en-docs-04", query: "rust ownership borrowing lifetime", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html", 3), ("https://doc.rust-lang.org/rust-by-example/scope.html", 2)] },
-        GoldenEntry { id: "en-docs-05", query: "reqwest http client rust", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://docs.rs/reqwest", 3), ("https://github.com/seanmonstar/reqwest", 2)] },
-        GoldenEntry { id: "en-docs-06", query: "sqlx postgres async rust", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://docs.rs/sqlx", 3), ("https://docs.rs/sqlx/latest/sqlx/postgres/", 3)] },
-        GoldenEntry { id: "en-docs-07", query: "tracing structured logging rust", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://docs.rs/tracing", 3), ("https://github.com/tokio-rs/tracing", 2)] },
-        GoldenEntry { id: "en-docs-08", query: "clap command line argument parser", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://docs.rs/clap", 3), ("https://github.com/clap-rs/clap", 2)] },
-        GoldenEntry { id: "en-docs-09", query: "tower middleware service rust", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://docs.rs/tower", 3), ("https://github.com/tower-rs/tower", 2)] },
-        GoldenEntry { id: "en-docs-10", query: "hyper http server low level", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://docs.rs/hyper", 3), ("https://hyper.rs/", 3)] },
-        GoldenEntry { id: "en-docs-11", query: "rust macro rules procedural macro", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch19-06-macros.html", 3), ("https://doc.rust-lang.org/reference/procedural-macros.html", 3)] },
-        GoldenEntry { id: "en-docs-12", query: "futures stream poll async rust", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://docs.rs/futures", 3), ("https://rust-lang.github.io/async-book/", 3)] },
-        GoldenEntry { id: "en-docs-13", query: "rust unsafe ffi extern c", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch19-01-unsafe-rust.html", 3), ("https://doc.rust-lang.org/nomicon/", 3)] },
-        GoldenEntry { id: "en-docs-14", query: "cargo workspace features dependency", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://doc.rust-lang.org/cargo/reference/workspaces.html", 3), ("https://doc.rust-lang.org/cargo/reference/features.html", 3)] },
-        GoldenEntry { id: "en-docs-15", query: "rust test integration benchmark", category: Category::Docs, lang: Some("en"), doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch11-00-testing.html", 3), ("https://doc.rust-lang.org/cargo/commands/cargo-test.html", 2)] },
+        GoldenEntry {
+            id: "en-docs-01",
+            query: "tokio async runtime",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/tokio", 3),
+                ("https://tokio.rs/", 3),
+                ("https://rust-lang.github.io/async-book/", 2),
+                ("https://docs.rs/tokio/latest/tokio/runtime/", 3),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-02",
+            query: "serde json serialization rust",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/serde_json", 3),
+                ("https://serde.rs/", 3),
+                ("https://docs.rs/serde", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-03",
+            query: "axum web framework routing",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/axum", 3),
+                ("https://github.com/tokio-rs/axum", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-04",
+            query: "rust ownership borrowing lifetime",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                (
+                    "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html",
+                    3,
+                ),
+                ("https://doc.rust-lang.org/rust-by-example/scope.html", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-05",
+            query: "reqwest http client rust",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/reqwest", 3),
+                ("https://github.com/seanmonstar/reqwest", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-06",
+            query: "sqlx postgres async rust",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/sqlx", 3),
+                ("https://docs.rs/sqlx/latest/sqlx/postgres/", 3),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-07",
+            query: "tracing structured logging rust",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/tracing", 3),
+                ("https://github.com/tokio-rs/tracing", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-08",
+            query: "clap command line argument parser",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/clap", 3),
+                ("https://github.com/clap-rs/clap", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-09",
+            query: "tower middleware service rust",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/tower", 3),
+                ("https://github.com/tower-rs/tower", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-10",
+            query: "hyper http server low level",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[("https://docs.rs/hyper", 3), ("https://hyper.rs/", 3)],
+        },
+        GoldenEntry {
+            id: "en-docs-11",
+            query: "rust macro rules procedural macro",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://doc.rust-lang.org/book/ch19-06-macros.html", 3),
+                (
+                    "https://doc.rust-lang.org/reference/procedural-macros.html",
+                    3,
+                ),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-12",
+            query: "futures stream poll async rust",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/futures", 3),
+                ("https://rust-lang.github.io/async-book/", 3),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-13",
+            query: "rust unsafe ffi extern c",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://doc.rust-lang.org/book/ch19-01-unsafe-rust.html", 3),
+                ("https://doc.rust-lang.org/nomicon/", 3),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-14",
+            query: "cargo workspace features dependency",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                (
+                    "https://doc.rust-lang.org/cargo/reference/workspaces.html",
+                    3,
+                ),
+                ("https://doc.rust-lang.org/cargo/reference/features.html", 3),
+            ],
+        },
+        GoldenEntry {
+            id: "en-docs-15",
+            query: "rust test integration benchmark",
+            category: Category::Docs,
+            lang: Some("en"),
+            doc_version: None,
+            qrels: &[
+                ("https://doc.rust-lang.org/book/ch11-00-testing.html", 3),
+                (
+                    "https://doc.rust-lang.org/cargo/commands/cargo-test.html",
+                    2,
+                ),
+            ],
+        },
         // JA-DOCS (10)
-        GoldenEntry { id: "ja-docs-01", query: "Rust 非同期処理 Tokio", category: Category::Docs, lang: Some("ja"), doc_version: None, qrels: &[("https://docs.rs/tokio", 3), ("https://tokio.rs/", 2)] },
-        GoldenEntry { id: "ja-docs-02", query: "Cargo.toml 依存関係 設定", category: Category::Docs, lang: Some("ja"), doc_version: None, qrels: &[("https://doc.rust-lang.org/cargo/reference/manifest.html", 3)] },
-        GoldenEntry { id: "ja-docs-03", query: "Rust 所有権 ライフタイム 借用", category: Category::Docs, lang: Some("ja"), doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html", 3)] },
-        GoldenEntry { id: "ja-docs-04", query: "Rust エラーハンドリング Result Option", category: Category::Docs, lang: Some("ja"), doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch09-00-error-handling.html", 3), ("https://docs.rs/anyhow", 2)] },
-        GoldenEntry { id: "ja-docs-05", query: "Axum ウェブフレームワーク ルーティング", category: Category::Docs, lang: Some("ja"), doc_version: None, qrels: &[("https://docs.rs/axum", 3), ("https://github.com/tokio-rs/axum", 2)] },
-        GoldenEntry { id: "ja-docs-06", query: "Rust マクロ 宣言的 手続き的", category: Category::Docs, lang: Some("ja"), doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch19-06-macros.html", 3), ("https://doc.rust-lang.org/reference/procedural-macros.html", 3)] },
-        GoldenEntry { id: "ja-docs-07", query: "SQLx データベース ORM Rust", category: Category::Docs, lang: Some("ja"), doc_version: None, qrels: &[("https://docs.rs/sqlx", 3), ("https://github.com/launchbadge/sqlx", 2)] },
-        GoldenEntry { id: "ja-docs-08", query: "Rust テスト 単体テスト 統合テスト", category: Category::Docs, lang: Some("ja"), doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch11-00-testing.html", 3)] },
-        GoldenEntry { id: "ja-docs-09", query: "Tracing ログ 構造化ロギング", category: Category::Docs, lang: Some("ja"), doc_version: None, qrels: &[("https://docs.rs/tracing", 3), ("https://github.com/tokio-rs/tracing", 2)] },
-        GoldenEntry { id: "ja-docs-10", query: "Rust FFI C言語 相互運用", category: Category::Docs, lang: Some("ja"), doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch19-01-unsafe-rust.html", 3), ("https://doc.rust-lang.org/nomicon/ffi.html", 3)] },
+        GoldenEntry {
+            id: "ja-docs-01",
+            query: "Rust 非同期処理 Tokio",
+            category: Category::Docs,
+            lang: Some("ja"),
+            doc_version: None,
+            qrels: &[("https://docs.rs/tokio", 3), ("https://tokio.rs/", 2)],
+        },
+        GoldenEntry {
+            id: "ja-docs-02",
+            query: "Cargo.toml 依存関係 設定",
+            category: Category::Docs,
+            lang: Some("ja"),
+            doc_version: None,
+            qrels: &[("https://doc.rust-lang.org/cargo/reference/manifest.html", 3)],
+        },
+        GoldenEntry {
+            id: "ja-docs-03",
+            query: "Rust 所有権 ライフタイム 借用",
+            category: Category::Docs,
+            lang: Some("ja"),
+            doc_version: None,
+            qrels: &[(
+                "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html",
+                3,
+            )],
+        },
+        GoldenEntry {
+            id: "ja-docs-04",
+            query: "Rust エラーハンドリング Result Option",
+            category: Category::Docs,
+            lang: Some("ja"),
+            doc_version: None,
+            qrels: &[
+                (
+                    "https://doc.rust-lang.org/book/ch09-00-error-handling.html",
+                    3,
+                ),
+                ("https://docs.rs/anyhow", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "ja-docs-05",
+            query: "Axum ウェブフレームワーク ルーティング",
+            category: Category::Docs,
+            lang: Some("ja"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/axum", 3),
+                ("https://github.com/tokio-rs/axum", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "ja-docs-06",
+            query: "Rust マクロ 宣言的 手続き的",
+            category: Category::Docs,
+            lang: Some("ja"),
+            doc_version: None,
+            qrels: &[
+                ("https://doc.rust-lang.org/book/ch19-06-macros.html", 3),
+                (
+                    "https://doc.rust-lang.org/reference/procedural-macros.html",
+                    3,
+                ),
+            ],
+        },
+        GoldenEntry {
+            id: "ja-docs-07",
+            query: "SQLx データベース ORM Rust",
+            category: Category::Docs,
+            lang: Some("ja"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/sqlx", 3),
+                ("https://github.com/launchbadge/sqlx", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "ja-docs-08",
+            query: "Rust テスト 単体テスト 統合テスト",
+            category: Category::Docs,
+            lang: Some("ja"),
+            doc_version: None,
+            qrels: &[("https://doc.rust-lang.org/book/ch11-00-testing.html", 3)],
+        },
+        GoldenEntry {
+            id: "ja-docs-09",
+            query: "Tracing ログ 構造化ロギング",
+            category: Category::Docs,
+            lang: Some("ja"),
+            doc_version: None,
+            qrels: &[
+                ("https://docs.rs/tracing", 3),
+                ("https://github.com/tokio-rs/tracing", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "ja-docs-10",
+            query: "Rust FFI C言語 相互運用",
+            category: Category::Docs,
+            lang: Some("ja"),
+            doc_version: None,
+            qrels: &[
+                ("https://doc.rust-lang.org/book/ch19-01-unsafe-rust.html", 3),
+                ("https://doc.rust-lang.org/nomicon/ffi.html", 3),
+            ],
+        },
         // GITHUB (8)
-        GoldenEntry { id: "gh-01", query: "tokio runtime github repository", category: Category::Github, lang: None, doc_version: None, qrels: &[("https://github.com/tokio-rs/tokio", 3)] },
-        GoldenEntry { id: "gh-02", query: "serde rust serialization github", category: Category::Github, lang: None, doc_version: None, qrels: &[("https://github.com/serde-rs/serde", 3), ("https://github.com/serde-rs/json", 2)] },
-        GoldenEntry { id: "gh-03", query: "axum web framework source code", category: Category::Github, lang: None, doc_version: None, qrels: &[("https://github.com/tokio-rs/axum", 3)] },
-        GoldenEntry { id: "gh-04", query: "rust compiler source code github", category: Category::Github, lang: None, doc_version: None, qrels: &[("https://github.com/rust-lang/rust", 3)] },
-        GoldenEntry { id: "gh-05", query: "reqwest http client issues bugs", category: Category::Github, lang: None, doc_version: None, qrels: &[("https://github.com/seanmonstar/reqwest/issues", 3), ("https://github.com/seanmonstar/reqwest", 2)] },
-        GoldenEntry { id: "gh-06", query: "bevy game engine rust github", category: Category::Github, lang: None, doc_version: None, qrels: &[("https://github.com/bevyengine/bevy", 3)] },
-        GoldenEntry { id: "gh-07", query: "ripgrep search tool github", category: Category::Github, lang: None, doc_version: None, qrels: &[("https://github.com/BurntSushi/ripgrep", 3)] },
-        GoldenEntry { id: "gh-08", query: "nushell shell rust github", category: Category::Github, lang: None, doc_version: None, qrels: &[("https://github.com/nushell/nushell", 3)] },
+        GoldenEntry {
+            id: "gh-01",
+            query: "tokio runtime github repository",
+            category: Category::Github,
+            lang: None,
+            doc_version: None,
+            qrels: &[("https://github.com/tokio-rs/tokio", 3)],
+        },
+        GoldenEntry {
+            id: "gh-02",
+            query: "serde rust serialization github",
+            category: Category::Github,
+            lang: None,
+            doc_version: None,
+            qrels: &[
+                ("https://github.com/serde-rs/serde", 3),
+                ("https://github.com/serde-rs/json", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "gh-03",
+            query: "axum web framework source code",
+            category: Category::Github,
+            lang: None,
+            doc_version: None,
+            qrels: &[("https://github.com/tokio-rs/axum", 3)],
+        },
+        GoldenEntry {
+            id: "gh-04",
+            query: "rust compiler source code github",
+            category: Category::Github,
+            lang: None,
+            doc_version: None,
+            qrels: &[("https://github.com/rust-lang/rust", 3)],
+        },
+        GoldenEntry {
+            id: "gh-05",
+            query: "reqwest http client issues bugs",
+            category: Category::Github,
+            lang: None,
+            doc_version: None,
+            qrels: &[
+                ("https://github.com/seanmonstar/reqwest/issues", 3),
+                ("https://github.com/seanmonstar/reqwest", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "gh-06",
+            query: "bevy game engine rust github",
+            category: Category::Github,
+            lang: None,
+            doc_version: None,
+            qrels: &[("https://github.com/bevyengine/bevy", 3)],
+        },
+        GoldenEntry {
+            id: "gh-07",
+            query: "ripgrep search tool github",
+            category: Category::Github,
+            lang: None,
+            doc_version: None,
+            qrels: &[("https://github.com/BurntSushi/ripgrep", 3)],
+        },
+        GoldenEntry {
+            id: "gh-08",
+            query: "nushell shell rust github",
+            category: Category::Github,
+            lang: None,
+            doc_version: None,
+            qrels: &[("https://github.com/nushell/nushell", 3)],
+        },
         // VERSIONED (5)
-        GoldenEntry { id: "ver-01", query: "tokio spawn blocking migration", category: Category::Docs, lang: None, doc_version: Some("1.40"), qrels: &[("https://docs.rs/tokio/1.40/tokio/task/fn.spawn_blocking.html", 3), ("https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html", 2)] },
-        GoldenEntry { id: "ver-02", query: "serde derive macro attributes", category: Category::Docs, lang: None, doc_version: Some("1.0"), qrels: &[("https://docs.rs/serde/1.0/serde/derive/index.html", 3), ("https://serde.rs/derive.html", 3)] },
-        GoldenEntry { id: "ver-03", query: "axum extract path query", category: Category::Docs, lang: None, doc_version: Some("0.7"), qrels: &[("https://docs.rs/axum/0.7/axum/extract/index.html", 3)] },
-        GoldenEntry { id: "ver-04", query: "clap derive builder pattern", category: Category::Docs, lang: None, doc_version: Some("4.0"), qrels: &[("https://docs.rs/clap/4.0/clap/_derive/index.html", 3)] },
-        GoldenEntry { id: "ver-05", query: "hyper 1.0 server upgrade", category: Category::Docs, lang: None, doc_version: Some("1.0"), qrels: &[("https://hyper.rs/guides/1/upgrading/", 3), ("https://docs.rs/hyper/1.0/hyper/", 3)] },
+        GoldenEntry {
+            id: "ver-01",
+            query: "tokio spawn blocking migration",
+            category: Category::Docs,
+            lang: None,
+            doc_version: Some("1.40"),
+            qrels: &[
+                (
+                    "https://docs.rs/tokio/1.40/tokio/task/fn.spawn_blocking.html",
+                    3,
+                ),
+                (
+                    "https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html",
+                    2,
+                ),
+            ],
+        },
+        GoldenEntry {
+            id: "ver-02",
+            query: "serde derive macro attributes",
+            category: Category::Docs,
+            lang: None,
+            doc_version: Some("1.0"),
+            qrels: &[
+                ("https://docs.rs/serde/1.0/serde/derive/index.html", 3),
+                ("https://serde.rs/derive.html", 3),
+            ],
+        },
+        GoldenEntry {
+            id: "ver-03",
+            query: "axum extract path query",
+            category: Category::Docs,
+            lang: None,
+            doc_version: Some("0.7"),
+            qrels: &[("https://docs.rs/axum/0.7/axum/extract/index.html", 3)],
+        },
+        GoldenEntry {
+            id: "ver-04",
+            query: "clap derive builder pattern",
+            category: Category::Docs,
+            lang: None,
+            doc_version: Some("4.0"),
+            qrels: &[("https://docs.rs/clap/4.0/clap/_derive/index.html", 3)],
+        },
+        GoldenEntry {
+            id: "ver-05",
+            query: "hyper 1.0 server upgrade",
+            category: Category::Docs,
+            lang: None,
+            doc_version: Some("1.0"),
+            qrels: &[
+                ("https://hyper.rs/guides/1/upgrading/", 3),
+                ("https://docs.rs/hyper/1.0/hyper/", 3),
+            ],
+        },
         // GENERAL (7)
-        GoldenEntry { id: "gen-01", query: "rust error handling best practices 2025", category: Category::General, lang: None, doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch09-00-error-handling.html", 3), ("https://docs.rs/anyhow", 2)] },
-        GoldenEntry { id: "gen-02", query: "rust async await tutorial beginner", category: Category::General, lang: None, doc_version: None, qrels: &[("https://rust-lang.github.io/async-book/", 3), ("https://tokio.rs/tokio/tutorial", 3)] },
-        GoldenEntry { id: "gen-03", query: "rust vs golang performance comparison", category: Category::General, lang: None, doc_version: None, qrels: &[("https://benchmarksgame-team.pages.debian.net/benchmarksgame/", 3)] },
-        GoldenEntry { id: "gen-04", query: "rust web server production deployment", category: Category::General, lang: None, doc_version: None, qrels: &[("https://tokio.rs/tokio/tutorial", 3), ("https://docs.rs/axum", 2)] },
-        GoldenEntry { id: "gen-05", query: "rust memory safety without garbage collector", category: Category::General, lang: None, doc_version: None, qrels: &[("https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html", 3), ("https://www.rust-lang.org/why-rust", 2)] },
-        GoldenEntry { id: "gen-06", query: "rust learning resources roadmap 2025", category: Category::General, lang: None, doc_version: None, qrels: &[("https://www.rust-lang.org/learn", 3), ("https://doc.rust-lang.org/book/", 3)] },
-        GoldenEntry { id: "gen-07", query: "rust embedded systems no_std", category: Category::General, lang: None, doc_version: None, qrels: &[("https://doc.rust-lang.org/core/", 3), ("https://rust-embedded.github.io/book/", 3)] },
+        GoldenEntry {
+            id: "gen-01",
+            query: "rust error handling best practices 2025",
+            category: Category::General,
+            lang: None,
+            doc_version: None,
+            qrels: &[
+                (
+                    "https://doc.rust-lang.org/book/ch09-00-error-handling.html",
+                    3,
+                ),
+                ("https://docs.rs/anyhow", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "gen-02",
+            query: "rust async await tutorial beginner",
+            category: Category::General,
+            lang: None,
+            doc_version: None,
+            qrels: &[
+                ("https://rust-lang.github.io/async-book/", 3),
+                ("https://tokio.rs/tokio/tutorial", 3),
+            ],
+        },
+        GoldenEntry {
+            id: "gen-03",
+            query: "rust vs golang performance comparison",
+            category: Category::General,
+            lang: None,
+            doc_version: None,
+            qrels: &[(
+                "https://benchmarksgame-team.pages.debian.net/benchmarksgame/",
+                3,
+            )],
+        },
+        GoldenEntry {
+            id: "gen-04",
+            query: "rust web server production deployment",
+            category: Category::General,
+            lang: None,
+            doc_version: None,
+            qrels: &[
+                ("https://tokio.rs/tokio/tutorial", 3),
+                ("https://docs.rs/axum", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "gen-05",
+            query: "rust memory safety without garbage collector",
+            category: Category::General,
+            lang: None,
+            doc_version: None,
+            qrels: &[
+                (
+                    "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html",
+                    3,
+                ),
+                ("https://www.rust-lang.org/why-rust", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "gen-06",
+            query: "rust learning resources roadmap 2025",
+            category: Category::General,
+            lang: None,
+            doc_version: None,
+            qrels: &[
+                ("https://www.rust-lang.org/learn", 3),
+                ("https://doc.rust-lang.org/book/", 3),
+            ],
+        },
+        GoldenEntry {
+            id: "gen-07",
+            query: "rust embedded systems no_std",
+            category: Category::General,
+            lang: None,
+            doc_version: None,
+            qrels: &[
+                ("https://doc.rust-lang.org/core/", 3),
+                ("https://rust-embedded.github.io/book/", 3),
+            ],
+        },
         // PAPERS (3)
-        GoldenEntry { id: "pap-01", query: "rust ownership type system paper", category: Category::Papers, lang: None, doc_version: None, qrels: &[("https://dl.acm.org/doi/10.1145/3450965", 3)] },
-        GoldenEntry { id: "pap-02", query: "reciprocal rank fusion algorithm paper", category: Category::Papers, lang: None, doc_version: None, qrels: &[("https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf", 3)] },
-        GoldenEntry { id: "pap-03", query: "simhash near duplicate detection", category: Category::Papers, lang: None, doc_version: None, qrels: &[("https://ieeexplore.ieee.org/document/1319927", 3)] },
+        GoldenEntry {
+            id: "pap-01",
+            query: "rust ownership type system paper",
+            category: Category::Papers,
+            lang: None,
+            doc_version: None,
+            qrels: &[("https://dl.acm.org/doi/10.1145/3450965", 3)],
+        },
+        GoldenEntry {
+            id: "pap-02",
+            query: "reciprocal rank fusion algorithm paper",
+            category: Category::Papers,
+            lang: None,
+            doc_version: None,
+            qrels: &[(
+                "https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf",
+                3,
+            )],
+        },
+        GoldenEntry {
+            id: "pap-03",
+            query: "simhash near duplicate detection",
+            category: Category::Papers,
+            lang: None,
+            doc_version: None,
+            qrels: &[("https://ieeexplore.ieee.org/document/1319927", 3)],
+        },
         // PACKAGES (2)
-        GoldenEntry { id: "pkg-01", query: "rust json parsing crate comparison", category: Category::Packages, lang: None, doc_version: None, qrels: &[("https://crates.io/crates/serde_json", 3), ("https://crates.io/crates/sonic-rs", 2)] },
-        GoldenEntry { id: "pkg-02", query: "rust async runtime crate tokio async-std smol", category: Category::Packages, lang: None, doc_version: None, qrels: &[("https://crates.io/crates/tokio", 3), ("https://crates.io/crates/async-std", 2)] },
+        GoldenEntry {
+            id: "pkg-01",
+            query: "rust json parsing crate comparison",
+            category: Category::Packages,
+            lang: None,
+            doc_version: None,
+            qrels: &[
+                ("https://crates.io/crates/serde_json", 3),
+                ("https://crates.io/crates/sonic-rs", 2),
+            ],
+        },
+        GoldenEntry {
+            id: "pkg-02",
+            query: "rust async runtime crate tokio async-std smol",
+            category: Category::Packages,
+            lang: None,
+            doc_version: None,
+            qrels: &[
+                ("https://crates.io/crates/tokio", 3),
+                ("https://crates.io/crates/async-std", 2),
+            ],
+        },
     ]
 }
 
@@ -300,7 +791,11 @@ async fn run_golden_eval(
             .await
         {
             Ok(out) => {
-                let ranked: Vec<String> = out.results.iter().map(|r| crate::urlutil::canonicalize(&r.url)).collect();
+                let ranked: Vec<String> = out
+                    .results
+                    .iter()
+                    .map(|r| crate::urlutil::canonicalize(&r.url))
+                    .collect();
                 let rel: HashMap<String, i64> = entry
                     .qrels
                     .iter()
@@ -322,7 +817,12 @@ async fn run_golden_eval(
                 count += 1;
                 eprintln!(
                     "golden {} {:?} nDCG@10={:.3} ms={:.0} results={} cache={}",
-                    entry.id, entry.query, score, t.elapsed().as_secs_f64() * 1000.0, out.results.len(), out.cache_hit
+                    entry.id,
+                    entry.query,
+                    score,
+                    t.elapsed().as_secs_f64() * 1000.0,
+                    out.results.len(),
+                    out.cache_hit
                 );
             }
             Err(e) => {

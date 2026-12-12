@@ -188,7 +188,8 @@ async fn main() -> anyhow::Result<()> {
             cfg.cache_dir =
                 std::env::temp_dir().join(format!("searchspool-bench-{}", std::process::id()));
             let engine = Engine::build_in_memory(cfg)?;
-            searchspool::bench::run_bench(engine, live_search.as_deref(), soak_secs, golden).await?;
+            searchspool::bench::run_bench(engine, live_search.as_deref(), soak_secs, golden)
+                .await?;
         }
         Cmd::CacheStats => {
             let engine = Engine::build(cfg)?;

@@ -34,6 +34,8 @@ MCPクライアント設定例（OpenCode v2形式）:
 }
 ```
 
+検証済みのツール対応・実測値・失敗時挙動は [`docs/mcp-integration.md`](docs/mcp-integration.md) を参照。
+
 CLI: `searchspool search <query>` / `fetch <url> --query ...` / `bench` / `cache-stats`
 
 安全性の既定値（SSRF対策、robots.txt、プロンプトインジェクション対策ラベリング、テレメトリ無効）は `docs/security.md` と `SECURITY.md` を参照。

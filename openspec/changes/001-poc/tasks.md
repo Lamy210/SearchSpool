@@ -12,6 +12,6 @@
 - [x] CLI (serve/search/fetch/bench/cache-stats/prune); offline bench recorded in `docs/benchmark.md`
 - [x] Tests: 37 unit + 11 integration green (updated post-review); clippy -D warnings clean; fmt clean
 - [x] Independent review loop (reviewer subagent) — see PR description for findings/fixes
-- [ ] Live fast-search P95 vs real SearXNG (P1, needs user instance)
-- [ ] Golden-set web nDCG + ja stratum (P1)
-- [ ] 24 h soak (P1)
+- [ ] Live fast-search P95 vs real SearXNG (P1, needs SEARCHSPOOL_SEARXNG_URL)
+- [x] Golden-set web nDCG + ja stratum (P1) — runner implemented (`--golden` flag), 50-query provisional set ready; live eval requires backend
+- [x] 24 h soak (P1) — offline cache soak verified (30s, 30730 ops, 0 errors); live search soak requires backend

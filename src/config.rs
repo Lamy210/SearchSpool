@@ -66,6 +66,14 @@ pub struct Config {
     pub default_fetch_tokens: usize,
     pub respect_robots: bool,
     pub user_agent: String,
+    /// Per-provider daily query caps (provider name → cap).
+    /// Empty = use defaults from `budget::default_provider_budgets()`.
+    pub budget_daily_caps: std::collections::HashMap<String, u64>,
+    /// Per-provider monthly query caps (provider name → cap).
+    /// Empty = use defaults from `budget::default_provider_budgets()`.
+    pub budget_monthly_caps: std::collections::HashMap<String, u64>,
+    /// Kill-switch: disable all budget enforcement.
+    pub budget_disabled: bool,
 }
 
 impl Default for Config {
@@ -111,6 +119,9 @@ impl Default for Config {
                 " (+https://github.com/Lamy210/SearchSpool)"
             )
             .to_string(),
+            budget_daily_caps: std::collections::HashMap::new(),
+            budget_monthly_caps: std::collections::HashMap::new(),
+            budget_disabled: false,
         }
     }
 }
@@ -275,6 +286,22 @@ impl Config {
             if let Ok(n) = v.parse::<i64>() {
                 if n >= 0 {
                     c.page_ttl_secs = n;
+                }
+            }
+        }
+        c.budget_disabled = env_flag("SEARCHSPOOL_BUDGET_DISABLED");
+        // Per-provider daily caps: SEARCHSPOOL_BUDGET_DAILY_<PROVIDER>=<count>
+        // e.g. SEARCHSPOOL_BUDGET_DAILY_BRAVE=500
+        for (key, val) in std::env::vars() {
+            if let Some(provider) = key.strip_prefix("SEARCHSPOOL_BUDGET_DAILY_") {
+                if let Ok(n) = val.parse::<u64>() {
+                    c.budget_daily_caps.insert(provider.to_ascii_lowercase(), n);
+                }
+            }
+            if let Some(provider) = key.strip_prefix("SEARCHSPOOL_BUDGET_MONTHLY_") {
+                if let Ok(n) = val.parse::<u64>() {
+                    c.budget_monthly_caps
+                        .insert(provider.to_ascii_lowercase(), n);
                 }
             }
         }

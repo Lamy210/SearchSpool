@@ -1,4 +1,5 @@
 use crate::backend::{BackendError, SearchBackend};
+use crate::budget::{BudgetDecision, BudgetTracker};
 use crate::cache::{hash_key, CacheStats, SearchCache};
 use crate::config::Config;
 use crate::extract;
@@ -251,6 +252,8 @@ pub struct Engine {
     /// (followers included) after singleflight coalescing (LOW-1).
     traces: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
     metrics: crate::metrics::EngineMetrics,
+    /// Per-provider budget tracker (daily/monthly query caps).
+    budget: BudgetTracker,
     /// Hash of the configured backend set: separates provider results in
     /// the search cache when configuration changes (provider fingerprint).
     backend_fingerprint: String,
@@ -431,6 +434,22 @@ impl Engine {
                 })
                 .collect();
         let search_sem = Arc::new(tokio::sync::Semaphore::new(cfg.search_concurrency.max(1)));
+        // Build budget tracker: merge defaults with config overrides.
+        let budget = {
+            let mut budgets = if cfg.budget_disabled {
+                std::collections::HashMap::new()
+            } else {
+                crate::budget::default_provider_budgets()
+            };
+            // Apply config overrides (env vars).
+            for (provider, cap) in &cfg.budget_daily_caps {
+                budgets.entry(provider.clone()).or_default().daily_cap = Some(*cap);
+            }
+            for (provider, cap) in &cfg.budget_monthly_caps {
+                budgets.entry(provider.clone()).or_default().monthly_cap = Some(*cap);
+            }
+            BudgetTracker::new(budgets)
+        };
         let mut rate_buckets_map: std::collections::HashMap<String, Arc<TokenBucket>> =
             std::collections::HashMap::new();
         rate_buckets_map.insert("crates-api".to_string(), crates_bucket);
@@ -458,6 +477,7 @@ impl Engine {
             backend_stats: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             traces: std::sync::Mutex::new(std::collections::HashMap::new()),
             metrics: crate::metrics::EngineMetrics::default(),
+            budget,
             rate_buckets: std::sync::Mutex::new(rate_buckets_map),
             breakers: std::sync::Mutex::new(std::collections::HashMap::new()),
             extract_sem: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -840,6 +860,48 @@ impl Engine {
         if remaining.is_zero() {
             return (name, Err(BackendError::Timeout), false);
         }
+        // Budget check: enforce daily/monthly caps before any upstream call.
+        // Checked BEFORE circuit breaker so budget-exhausted is distinguishable
+        // from circuit-open in traces and metrics.
+        match self.budget.check(&name) {
+            BudgetDecision::Allow => {}
+            BudgetDecision::DailyExhausted { used, cap } => {
+                self.metrics
+                    .rate_limited
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.record_stat(&name, false, 0.0);
+                let provider = name.clone();
+                return (
+                    name,
+                    Err(BackendError::BudgetExhausted {
+                        provider,
+                        daily_used: Some(used),
+                        daily_cap: Some(cap),
+                        monthly_used: None,
+                        monthly_cap: None,
+                    }),
+                    false,
+                );
+            }
+            BudgetDecision::MonthlyExhausted { used, cap } => {
+                self.metrics
+                    .rate_limited
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.record_stat(&name, false, 0.0);
+                let provider = name.clone();
+                return (
+                    name,
+                    Err(BackendError::BudgetExhausted {
+                        provider,
+                        daily_used: None,
+                        daily_cap: None,
+                        monthly_used: Some(used),
+                        monthly_cap: Some(cap),
+                    }),
+                    false,
+                );
+            }
+        }
         // Circuit breaker: fail fast while open (single half-open probe).
         // The RAII guard releases the probe slot on ANY exit path
         // (early return or dropped future) unless the outcome below
@@ -926,6 +988,8 @@ impl Engine {
                 self.record_stat(&name, true, elapsed);
                 self.breaker_on_success(&name);
                 self.bucket_for(&name, b.serialized()).on_success();
+                // Record against budget AFTER successful dispatch.
+                self.budget.record_query(&name);
                 (Ok(hits), false)
             }
             Ok(Err(e)) => {
@@ -2286,6 +2350,7 @@ impl Engine {
             backend_fingerprint_short: self.backend_fingerprint.chars().take(8).collect(),
             // Local stats surface: full backend names are fine here.
             breakers: self.breaker_snapshots(false),
+            budgets: self.budget.snapshots(),
         }
     }
 

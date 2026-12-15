@@ -37,6 +37,14 @@ pub enum BackendError {
     Auth,
     Timeout,
     CircuitOpen,
+    /// Per-provider daily or monthly budget cap exhausted.
+    BudgetExhausted {
+        provider: String,
+        daily_used: Option<u64>,
+        daily_cap: Option<u64>,
+        monthly_used: Option<u64>,
+        monthly_cap: Option<u64>,
+    },
     Parse(String),
     Transport(String),
     Empty,
@@ -51,6 +59,7 @@ impl BackendError {
             BackendError::Auth => "auth_failed",
             BackendError::Timeout => "timeout",
             BackendError::CircuitOpen => "circuit_open",
+            BackendError::BudgetExhausted { .. } => "budget_exhausted",
             BackendError::Parse(_) => "parse_error",
             BackendError::Transport(_) => "transport_error",
             BackendError::Empty => "empty",
@@ -72,6 +81,22 @@ impl BackendError {
             BackendError::Timeout => "upstream timed out".into(),
             BackendError::CircuitOpen => {
                 "provider temporarily unavailable (circuit breaker open)".into()
+            }
+            BackendError::BudgetExhausted {
+                provider,
+                daily_used,
+                daily_cap,
+                monthly_used,
+                monthly_cap,
+            } => {
+                let mut parts = vec![format!("{provider} budget exhausted")];
+                if let (Some(used), Some(cap)) = (daily_used, daily_cap) {
+                    parts.push(format!("daily {used}/{cap}"));
+                }
+                if let (Some(used), Some(cap)) = (monthly_used, monthly_cap) {
+                    parts.push(format!("monthly {used}/{cap}"));
+                }
+                parts.join("; ")
             }
             BackendError::Parse(m) => format!("upstream parse error: {m}"),
             BackendError::Transport(m) => format!("upstream transport error: {m}"),

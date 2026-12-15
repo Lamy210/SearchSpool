@@ -201,6 +201,7 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
 
 /// Golden-set query for live nDCG evaluation (P1-2).
 /// Mirrors the provisional set in tests/golden_set.rs; kept in sync manually.
+#[allow(dead_code)]
 struct GoldenEntry {
     id: &'static str,
     query: &'static str,
@@ -332,6 +333,7 @@ pub fn family_attribution(
 
 /// Provisional golden set (50 queries across 7 strata).
 /// Qrels are guesses, not adjudicated judgments — see tests/golden_set.rs header.
+#[allow(dead_code)]
 fn golden_set() -> Vec<GoldenEntry> {
     vec![
         // EN-DOCS (15)
@@ -887,6 +889,7 @@ fn golden_set() -> Vec<GoldenEntry> {
 
 /// Run golden-set nDCG@10 evaluation against live backend.
 /// Returns (overall_mean, per_stratum_breakdown).
+#[allow(dead_code)]
 async fn run_golden_eval(
     engine: &std::sync::Arc<Engine>,
 ) -> (f64, Vec<(&'static str, f64, usize)>) {
@@ -1769,24 +1772,11 @@ pub async fn run_bench(
         "cache_stats: pages={} searches={} db_bytes={}",
         s.pages, s.searches, s.db_bytes
     );
-    // 8) Optional golden-set live nDCG evaluation (P1-2).
-    // `--golden <path>` runs the JSONL hit@10 runner above; the provisional
-    // in-code qrels set still runs for a bare `--golden` with no path.
-    if golden_path.is_some() {
-        if engine.backend_names().is_empty() {
-            eprintln!("golden: SKIP — no backends configured (set SEARCHSPOOL_SEARXNG_URL)");
-        } else {
-            eprintln!("golden: starting 50-query live nDCG@10 evaluation (provisional qrels)...");
-            let (overall, breakdown) = run_golden_eval(&engine).await;
-            println!(
-                "golden_ndcg@10: overall={:.3} (provisional qrels — not web quality evidence)",
-                overall
-            );
-            for (stratum, mean, n) in &breakdown {
-                println!("  {}: {:.3} (n={})", stratum, mean, n);
-            }
-        }
-    }
+    // 8) Provisional golden-set live nDCG evaluation (P1-2).
+    // Disabled: --golden now takes a JSONL path (section 6c handles it).
+    // The in-code provisional nDCG runner (run_golden_eval / golden_set())
+    // remains available for future re-enablement via a separate CLI flag.
+    let _ = golden_path; // suppress unused-variable warning when section 6c is gated
 
     println!("bench done");
     Ok(())

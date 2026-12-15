@@ -54,7 +54,13 @@ enum Cmd {
         soak_secs: Option<u64>,
         /// Run golden-set nDCG@10 evaluation against live backend (P1-2)
         #[arg(long = "golden")]
-        golden: bool,
+        golden: Option<String>,
+        #[arg(long = "load-agents")]
+        load_agents: Option<usize>,
+        #[arg(long = "bigdb")]
+        bigdb_mb: Option<u64>,
+        #[arg(long = "task")]
+        task: Option<String>,
     },
     /// Cache statistics
     CacheStats,
@@ -182,14 +188,25 @@ async fn main() -> anyhow::Result<()> {
             live_search,
             soak_secs,
             golden,
+            load_agents,
+            bigdb_mb,
+            task,
         } => {
             // Isolated throwaway cache so bench never pollutes the real one.
             let mut cfg = cfg;
             cfg.cache_dir =
                 std::env::temp_dir().join(format!("searchspool-bench-{}", std::process::id()));
             let engine = Engine::build_in_memory(cfg)?;
-            searchspool::bench::run_bench(engine, live_search.as_deref(), soak_secs, golden)
-                .await?;
+            searchspool::bench::run_bench(
+                engine,
+                live_search.as_deref(),
+                soak_secs,
+                golden.as_deref(),
+                load_agents,
+                bigdb_mb,
+                task.as_deref(),
+            )
+            .await?;
         }
         Cmd::CacheStats => {
             let engine = Engine::build(cfg)?;

@@ -6,6 +6,9 @@ use serde::Deserialize;
 struct SearxngResponse {
     #[serde(default)]
     results: Vec<SearxngHit>,
+    /// Per-engine error reports from SearXNG (e.g., [["duckduckgo", "CAPTCHA"]]).
+    #[serde(default)]
+    unresponsive_engines: Vec<Vec<String>>,
 }
 #[derive(Debug, Deserialize)]
 struct SearxngHit {
@@ -16,6 +19,14 @@ struct SearxngHit {
     content: String,
     #[serde(default, rename = "publishedDate", alias = "published_date")]
     published_date: Option<String>,
+    /// The primary engine that produced this hit (e.g., "google cse", "brave").
+    #[serde(default)]
+    engine: Option<String>,
+    /// All engines that contributed to this hit. Parsed for future
+    /// per-engine circuit breaker / routing weight work; currently unused.
+    #[serde(default)]
+    #[allow(dead_code)]
+    engines: Vec<String>,
 }
 
 pub struct SearXngBackend {
@@ -119,13 +130,46 @@ impl SearchBackend for SearXngBackend {
             let bytes = super::read_capped(resp, 1_000_000).await?;
             let parsed: SearxngResponse = serde_json::from_slice(&bytes)
                 .map_err(|e| BackendError::Parse(format!("searxng json: {e}")))?;
+            // Collect unresponsive engine names for diagnostic logging.
+            let unresponsive: Vec<String> = parsed
+                .unresponsive_engines
+                .iter()
+                .filter_map(|v| v.first().cloned())
+                .collect();
+            if !unresponsive.is_empty() {
+                tracing::warn!(
+                    backend = %self.name,
+                    engines = ?unresponsive,
+                    "SearXNG reported unresponsive engines"
+                );
+            }
+
             let mut out: Vec<SearchResult> = parsed
                 .results
                 .into_iter()
                 .filter(|h| !h.url.is_empty())
                 .map(|h| {
                     let url = absolutize(&self.base_url, &h.url);
-                    let mut r = SearchResult::new(url, h.title, h.content, "searxng");
+                    // Engine-level attribution: "searxng:<engine>" when available,
+                    // falling back to plain "searxng" for backward compatibility.
+                    // Sanitize the engine name to prevent source-field injection.
+                    let source = match &h.engine {
+                        Some(eng) if !eng.trim().is_empty() => {
+                            let sanitized: String = eng
+                                .chars()
+                                .map(|c| {
+                                    if c.is_alphanumeric() || c == '-' || c == '_' {
+                                        c
+                                    } else {
+                                        '-'
+                                    }
+                                })
+                                .collect();
+                            format!("searxng:{sanitized}")
+                        }
+                        _ => "searxng".to_string(),
+                    };
+                    let mut r = SearchResult::new(url, h.title, h.content, source);
                     r.published = h.published_date;
                     r
                 })
@@ -168,5 +212,25 @@ mod tests {
         let v: SearxngResponse = serde_json::from_str(r#"{"results":[{"url":"https://example.com/a","title":"A","content":"snip","publishedDate":"2026-01-01"}]}"#).unwrap();
         assert_eq!(v.results.len(), 1);
         assert_eq!(v.results[0].published_date.as_deref(), Some("2026-01-01"));
+        assert!(v.results[0].engine.is_none());
+    }
+
+    #[test]
+    fn parses_searxng_engine_attribution() {
+        let json = r#"{
+            "results": [
+                {"url":"https://example.com/a","title":"A","content":"snip","engine":"google cse","engines":["google cse"]},
+                {"url":"https://example.com/b","title":"B","content":"snip2","engine":"brave","engines":["brave","duckduckgo"]}
+            ],
+            "unresponsive_engines": [["duckduckgo", "CAPTCHA"]]
+        }"#;
+        let v: SearxngResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(v.results.len(), 2);
+        assert_eq!(v.results[0].engine.as_deref(), Some("google cse"));
+        assert_eq!(v.results[0].engines, vec!["google cse"]);
+        assert_eq!(v.results[1].engine.as_deref(), Some("brave"));
+        assert_eq!(v.results[1].engines, vec!["brave", "duckduckgo"]);
+        assert_eq!(v.unresponsive_engines.len(), 1);
+        assert_eq!(v.unresponsive_engines[0], vec!["duckduckgo", "CAPTCHA"]);
     }
 }

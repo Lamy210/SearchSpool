@@ -210,6 +210,126 @@ struct GoldenEntry {
     qrels: &'static [(&'static str, i64)],
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct GoldenQuery {
+    pub id: String,
+    pub query: String,
+    #[serde(default)]
+    pub lang: String,
+    #[serde(default = "default_golden_category")]
+    pub category: String,
+    #[serde(default)]
+    pub doc_version: Option<String>,
+    #[serde(default)]
+    pub expect_domains: Vec<String>,
+    #[serde(default)]
+    pub expect_contains: Vec<String>,
+}
+
+fn default_golden_category() -> String {
+    "general".to_string()
+}
+
+pub fn parse_golden(text: &str) -> Result<Vec<GoldenQuery>, String> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let q: GoldenQuery =
+            serde_json::from_str(line).map_err(|e| format!("golden line {}: {e}", i + 1))?;
+        out.push(q);
+    }
+    Ok(out)
+}
+
+/// Hit if any result URL's host equals/ends-with an expected domain, or
+/// the URL contains any expected substring.
+pub fn golden_hit(urls: &[String], q: &GoldenQuery) -> bool {
+    urls.iter().any(|u| {
+        let host = crate::urlutil::domain_of(u);
+        let path = url::Url::parse(u)
+            .map(|p| p.path().to_string())
+            .unwrap_or_default();
+        let hostpath = format!("{host}{path}").to_lowercase();
+        q.expect_domains.iter().any(|d| {
+            let d = d.to_lowercase();
+            if d.contains('/') {
+                hostpath.starts_with(&d)
+            } else {
+                host == d || host.ends_with(&format!(".{d}"))
+            }
+        }) || q.expect_contains.iter().any(|s| u.contains(s.as_str()))
+    })
+}
+
+fn contains_version(haystack: &str, version: &str) -> bool {
+    let (h, v) = (
+        haystack.to_lowercase(),
+        version.trim().trim_start_matches('v').to_lowercase(),
+    );
+    if v.is_empty() {
+        return false;
+    }
+    let mut i = 0usize;
+    while let Some(rel) = h[i..].find(&v) {
+        let s = i + rel;
+        let before_ok = s == 0
+            || !h[..s]
+                .chars()
+                .last()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false);
+        let after_ok = h[s + v.len()..]
+            .chars()
+            .next()
+            .map(|c| !c.is_ascii_digit())
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+        i = s + 1;
+    }
+    false
+}
+
+pub fn version_match(
+    results: &[crate::model::SearchResult],
+    resolved_urls: &[String],
+    version: &str,
+) -> bool {
+    results.iter().any(|r| {
+        contains_version(&r.title, version)
+            || contains_version(&r.url, version)
+            || contains_version(&r.snippet, version)
+    }) || resolved_urls.iter().any(|u| contains_version(u, version))
+}
+
+pub fn hit_family(source: &str) -> String {
+    let lead = source.split('+').next().unwrap_or("").trim();
+    if lead.is_empty() {
+        return "unknown".to_string();
+    }
+    crate::rank::source_family(lead)
+        .map(|f| f.to_string())
+        .unwrap_or_else(|| lead.to_string())
+}
+
+/// Family attribution for one golden query (change 014): the family of
+/// the FIRST matching result (resolved `urls` aligned with `results`),
+/// or None when no result matches.
+pub fn family_attribution(
+    results: &[crate::model::SearchResult],
+    urls: &[String],
+    q: &GoldenQuery,
+) -> Option<String> {
+    let idx = urls
+        .iter()
+        .position(|u| golden_hit(std::slice::from_ref(u), q))?;
+    results.get(idx).map(|r| hit_family(&r.source))
+}
+
 /// Provisional golden set (50 queries across 7 strata).
 /// Qrels are guesses, not adjudicated judgments — see tests/golden_set.rs header.
 fn golden_set() -> Vec<GoldenEntry> {
@@ -857,8 +977,12 @@ pub async fn run_bench(
     engine: std::sync::Arc<Engine>,
     live_search: Option<&str>,
     soak_secs: Option<u64>,
-    golden: bool,
+    golden_path: Option<&str>,
+    load_agents: Option<usize>,
+    bigdb_mb: Option<u64>,
+    task_query: Option<&str>,
 ) -> anyhow::Result<()> {
+    let fts_compare = false; // FTS tokenizer comparison gated off by default
     println!("SearchSpool bench (offline sections deterministic; --golden/--load-agents/--task/--live-search hit the network)");
     println!("backends: {:?}", engine.backend_names());
 
@@ -1645,8 +1769,10 @@ pub async fn run_bench(
         "cache_stats: pages={} searches={} db_bytes={}",
         s.pages, s.searches, s.db_bytes
     );
-    // 8) Optional golden-set live nDCG evaluation (P1-2)
-    if golden {
+    // 8) Optional golden-set live nDCG evaluation (P1-2).
+    // `--golden <path>` runs the JSONL hit@10 runner above; the provisional
+    // in-code qrels set still runs for a bare `--golden` with no path.
+    if golden_path.is_some() {
         if engine.backend_names().is_empty() {
             eprintln!("golden: SKIP — no backends configured (set SEARCHSPOOL_SEARXNG_URL)");
         } else {

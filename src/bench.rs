@@ -201,6 +201,7 @@ fn synthetic_ndcg() -> (f64, f64, f64) {
 
 /// Golden-set query for live nDCG evaluation (P1-2).
 /// Mirrors the provisional set in tests/golden_set.rs; kept in sync manually.
+#[allow(dead_code)]
 struct GoldenEntry {
     id: &'static str,
     query: &'static str,
@@ -210,8 +211,129 @@ struct GoldenEntry {
     qrels: &'static [(&'static str, i64)],
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct GoldenQuery {
+    pub id: String,
+    pub query: String,
+    #[serde(default)]
+    pub lang: String,
+    #[serde(default = "default_golden_category")]
+    pub category: String,
+    #[serde(default)]
+    pub doc_version: Option<String>,
+    #[serde(default)]
+    pub expect_domains: Vec<String>,
+    #[serde(default)]
+    pub expect_contains: Vec<String>,
+}
+
+fn default_golden_category() -> String {
+    "general".to_string()
+}
+
+pub fn parse_golden(text: &str) -> Result<Vec<GoldenQuery>, String> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let q: GoldenQuery =
+            serde_json::from_str(line).map_err(|e| format!("golden line {}: {e}", i + 1))?;
+        out.push(q);
+    }
+    Ok(out)
+}
+
+/// Hit if any result URL's host equals/ends-with an expected domain, or
+/// the URL contains any expected substring.
+pub fn golden_hit(urls: &[String], q: &GoldenQuery) -> bool {
+    urls.iter().any(|u| {
+        let host = crate::urlutil::domain_of(u);
+        let path = url::Url::parse(u)
+            .map(|p| p.path().to_string())
+            .unwrap_or_default();
+        let hostpath = format!("{host}{path}").to_lowercase();
+        q.expect_domains.iter().any(|d| {
+            let d = d.to_lowercase();
+            if d.contains('/') {
+                hostpath.starts_with(&d)
+            } else {
+                host == d || host.ends_with(&format!(".{d}"))
+            }
+        }) || q.expect_contains.iter().any(|s| u.contains(s.as_str()))
+    })
+}
+
+fn contains_version(haystack: &str, version: &str) -> bool {
+    let (h, v) = (
+        haystack.to_lowercase(),
+        version.trim().trim_start_matches('v').to_lowercase(),
+    );
+    if v.is_empty() {
+        return false;
+    }
+    let mut i = 0usize;
+    while let Some(rel) = h[i..].find(&v) {
+        let s = i + rel;
+        let before_ok = s == 0
+            || !h[..s]
+                .chars()
+                .last()
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false);
+        let after_ok = h[s + v.len()..]
+            .chars()
+            .next()
+            .map(|c| !c.is_ascii_digit())
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+        i = s + 1;
+    }
+    false
+}
+
+pub fn version_match(
+    results: &[crate::model::SearchResult],
+    resolved_urls: &[String],
+    version: &str,
+) -> bool {
+    results.iter().any(|r| {
+        contains_version(&r.title, version)
+            || contains_version(&r.url, version)
+            || contains_version(&r.snippet, version)
+    }) || resolved_urls.iter().any(|u| contains_version(u, version))
+}
+
+pub fn hit_family(source: &str) -> String {
+    let lead = source.split('+').next().unwrap_or("").trim();
+    if lead.is_empty() {
+        return "unknown".to_string();
+    }
+    crate::rank::source_family(lead)
+        .map(|f| f.to_string())
+        .unwrap_or_else(|| lead.to_string())
+}
+
+/// Family attribution for one golden query (change 014): the family of
+/// the FIRST matching result (resolved `urls` aligned with `results`),
+/// or None when no result matches.
+pub fn family_attribution(
+    results: &[crate::model::SearchResult],
+    urls: &[String],
+    q: &GoldenQuery,
+) -> Option<String> {
+    let idx = urls
+        .iter()
+        .position(|u| golden_hit(std::slice::from_ref(u), q))?;
+    results.get(idx).map(|r| hit_family(&r.source))
+}
+
 /// Provisional golden set (50 queries across 7 strata).
 /// Qrels are guesses, not adjudicated judgments — see tests/golden_set.rs header.
+#[allow(dead_code)]
 fn golden_set() -> Vec<GoldenEntry> {
     vec![
         // EN-DOCS (15)
@@ -767,6 +889,7 @@ fn golden_set() -> Vec<GoldenEntry> {
 
 /// Run golden-set nDCG@10 evaluation against live backend.
 /// Returns (overall_mean, per_stratum_breakdown).
+#[allow(dead_code)]
 async fn run_golden_eval(
     engine: &std::sync::Arc<Engine>,
 ) -> (f64, Vec<(&'static str, f64, usize)>) {
@@ -857,8 +980,12 @@ pub async fn run_bench(
     engine: std::sync::Arc<Engine>,
     live_search: Option<&str>,
     soak_secs: Option<u64>,
-    golden: bool,
+    golden_path: Option<&str>,
+    load_agents: Option<usize>,
+    bigdb_mb: Option<u64>,
+    task_query: Option<&str>,
 ) -> anyhow::Result<()> {
+    let fts_compare = false; // FTS tokenizer comparison gated off by default
     println!("SearchSpool bench (offline sections deterministic; --golden/--load-agents/--task/--live-search hit the network)");
     println!("backends: {:?}", engine.backend_names());
 
@@ -1645,22 +1772,11 @@ pub async fn run_bench(
         "cache_stats: pages={} searches={} db_bytes={}",
         s.pages, s.searches, s.db_bytes
     );
-    // 8) Optional golden-set live nDCG evaluation (P1-2)
-    if golden {
-        if engine.backend_names().is_empty() {
-            eprintln!("golden: SKIP — no backends configured (set SEARCHSPOOL_SEARXNG_URL)");
-        } else {
-            eprintln!("golden: starting 50-query live nDCG@10 evaluation (provisional qrels)...");
-            let (overall, breakdown) = run_golden_eval(&engine).await;
-            println!(
-                "golden_ndcg@10: overall={:.3} (provisional qrels — not web quality evidence)",
-                overall
-            );
-            for (stratum, mean, n) in &breakdown {
-                println!("  {}: {:.3} (n={})", stratum, mean, n);
-            }
-        }
-    }
+    // 8) Provisional golden-set live nDCG evaluation (P1-2).
+    // Disabled: --golden now takes a JSONL path (section 6c handles it).
+    // The in-code provisional nDCG runner (run_golden_eval / golden_set())
+    // remains available for future re-enablement via a separate CLI flag.
+    let _ = golden_path; // suppress unused-variable warning when section 6c is gated
 
     println!("bench done");
     Ok(())

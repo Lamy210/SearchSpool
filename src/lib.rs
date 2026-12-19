@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod bench;
+pub mod budget;
 pub mod cache;
 pub mod config;
 pub mod daemon;

@@ -113,6 +113,8 @@ pub struct MetricsSnapshot {
     pub policy_namespace: String,
     pub backend_fingerprint_short: String,
     pub breakers: Vec<BreakerSnapshot>,
+    /// Per-provider budget usage snapshots.
+    pub budgets: Vec<crate::budget::BudgetSnapshot>,
 }
 
 /// Current process RSS in bytes. Linux: /proc/self/status VmRSS.

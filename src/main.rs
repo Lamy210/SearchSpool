@@ -353,14 +353,16 @@ async fn main() -> anyhow::Result<()> {
                     if load {
                         match target.as_str() {
                             "launchd" => {
+                                // SAFETY: getuid() is always successful on macOS/Unix.
+                                let uid = unsafe { libc::getuid() };
                                 let st = std::process::Command::new("launchctl")
                                     .args([
                                         "bootstrap",
-                                        &format!("gui/{}", std::process::id()),
+                                        &format!("gui/{uid}"),
                                         &path.to_string_lossy(),
                                     ])
                                     .status();
-                                println!("launchctl bootstrap gui/<uid> exited: {st:?}");
+                                println!("launchctl bootstrap gui/{uid} exited: {st:?}");
                             }
                             "systemd" => {
                                 let st = std::process::Command::new("systemctl")

@@ -9,6 +9,10 @@ pub struct SearchResult {
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<String>,
+    /// BLAKE3 hex hash of the fetched page content (provenance metadata).
+    /// Populated from cache when available; `None` for live backend hits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
 }
 
 impl SearchResult {
@@ -24,7 +28,13 @@ impl SearchResult {
             snippet: snippet.into(),
             source: source.into(),
             published: None,
+            content_hash: None,
         }
+    }
+    /// Set the content hash (builder-style).
+    pub fn with_content_hash(mut self, hash: impl Into<String>) -> Self {
+        self.content_hash = Some(hash.into());
+        self
     }
     pub fn domain(&self) -> String {
         crate::urlutil::domain_of(&self.url)

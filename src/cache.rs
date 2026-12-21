@@ -62,6 +62,9 @@ pub struct CachedPage {
     /// (`no-cache` / `must-revalidate` / `proxy-revalidate`): such rows
     /// are NEVER eligible for stale-if-error serving (ADR-0014).
     pub must_revalidate: bool,
+    /// BLAKE3 hex hash of the raw response body at fetch time.
+    /// Exposed as provenance metadata in search results.
+    pub content_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -158,6 +161,7 @@ type PageRow = (
     String,
     Option<String>,
     i64,
+    Option<Vec<u8>>,
 );
 
 /// Fingerprint of the fetch security posture. Pages stamped with a
@@ -407,8 +411,13 @@ impl SearchCache {
             policy_fp,
             vary,
             must_revalidate,
+            raw_hash,
         ) = row;
         let text = String::from_utf8(zstd_decompress(&blob).ok()?).ok()?;
+        let content_hash = raw_hash.map(|h| {
+            // Format bytes as lowercase hex without adding a dependency.
+            h.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        });
         Some(std::sync::Arc::new(CachedPage {
             url,
             canonical: canonical.to_string(),
@@ -422,6 +431,7 @@ impl SearchCache {
             policy_fp,
             vary,
             must_revalidate: must_revalidate != 0,
+            content_hash,
         }))
     }
 
@@ -433,9 +443,9 @@ impl SearchCache {
         let row = {
             let conn = self.db.lock().ok()?;
             let sql = if only_fresh {
-                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate FROM pages WHERE canonical=?1 AND expires_at>?2"
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate,raw_hash FROM pages WHERE canonical=?1 AND expires_at>?2"
             } else {
-                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate FROM pages WHERE canonical=?1"
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate,raw_hash FROM pages WHERE canonical=?1"
             };
             let get = |r: &rusqlite::Row| -> rusqlite::Result<PageRow> {
                 Ok((
@@ -451,6 +461,7 @@ impl SearchCache {
                     r.get::<_, Option<String>>(8)?.unwrap_or_default(),
                     r.get(9)?,
                     r.get::<_, i64>(10).unwrap_or(0),
+                    r.get::<_, Option<Vec<u8>>>(11)?,
                 ))
             };
             if only_fresh {
@@ -890,6 +901,12 @@ impl SearchCache {
                     policy_fp: policy_fp.to_string(),
                     vary: vary.map(|s| s.to_string()),
                     must_revalidate,
+                    content_hash: Some(
+                        raw_hash
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect::<String>(),
+                    ),
                 }),
                 now + ttl_secs,
             ),

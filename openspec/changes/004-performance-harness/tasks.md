@@ -5,5 +5,5 @@
 - [x] bench --task (search→fetch vs raw baseline, failures counted)
 - [x] Live runs recorded in docs/benchmark.md (throttle failures counted, not hidden)
 - [ ] Representative load/task numbers — DEFERRED: no Brave API key will be issued; egress IP throttled. Harness works but cannot produce representative numbers without unthrottled network. Accepted as incomplete per user decision 2026-12-23.
-- [ ] 24h soak — IN PROGRESS: cargo 1.96.1 available. Harness verified (120s smoke passed 2026-12-11). Running now.
+- [ ] 24h soak — HARNESS VERIFIED, FULL RUN PENDING SCHEDULING: 30s soak re-run 2026-12-24 with real numbers (11267 ops, 0 errors, 0 fallback WARNs) after fixing a bundled-SQLite FTS5 parser quirk in fetch_grouped (see docs/benchmark.md). Prior "8542 ops" claim retracted as unverified. A continuous 24h run exceeds one heartbeat cycle and needs a scheduled host; not claimed as done.
 - [ ] Independent review round for this PR

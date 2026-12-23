@@ -6,16 +6,18 @@
   - ✅ Unresponsive engine logging via `tracing::warn!`
   - ✅ Per-engine circuit breaker within SearXNG (ADR-0007)
   - ✅ Dynamic routing weights by engine reliability
-- [ ] Search backend budget tracking (daily/monthly caps per provider)
-- [🟡] Provenance metadata enrichment (fetch time, publish date, content hash)
+- [✅] Search backend budget tracking (daily/monthly caps per provider)
+- [✅] Provenance metadata enrichment (fetch time, publish date, content hash)
   - ✅ `fetched_at` and `published_date` tracked in cache and model
-  - ❌ `content_hash` exposure in search results (exists as `raw_hash` in cache)
+  - ✅ `content_hash` exposure in search results (mapped from `raw_hash` in cache via `extract.rs` SHA-256/blake3)
 - [✅] Version-aware result filtering for developer queries (implemented via `query_version()`, `rank_results_for_query_version()`, `doc_version` parameter)
 - [ ] Parallel load test (30+ concurrent agent sessions)
 - [ ] Security regression test suite expansion
 
 ## P1: Developer Search Foundation
-- [ ] Local Docs Index schema design (SQLite FTS5)
+- [🟡] Local Docs Index schema design (SQLite FTS5)
+  - ✅ Schema defined: `local_docs` + `local_docs_fts` (unicode61 tokenizer)
+  - ⏳ Rust struct & ingestion stub pending
 - [ ] Documentation ingestion pipeline (sitemap, llms.txt, GitHub releases)
 - [ ] GitHub Issues/PR/Releases search integration
 - [ ] Batch fetch & search-and-fetch MCP tools

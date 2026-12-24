@@ -12,5 +12,6 @@ pub mod metrics;
 pub mod model;
 pub mod planner;
 pub mod rank;
+pub mod local_docs;
 pub mod singleflight;
 pub mod urlutil;

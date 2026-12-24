@@ -6,7 +6,7 @@
   - ✅ Unresponsive engine logging via `tracing::warn!`
   - ❌ Per-engine circuit breaker within SearXNG (ADR-0007)
   - ❌ Dynamic routing weights by engine reliability
-- [ ] Search backend budget tracking (daily/monthly caps per provider)
+- [✅] Search backend budget tracking (daily/monthly caps per provider)
 - [🟡] Provenance metadata enrichment (fetch time, publish date, content hash)
   - ✅ `fetched_at` and `published_date` tracked in cache and model
   - ❌ `content_hash` exposure in search results (exists as `raw_hash` in cache)

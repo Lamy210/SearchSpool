@@ -1,9 +1,7 @@
-# Proposal: SearchSpool Enhancement Roadmap
+# Change: SearchSpool Enhancement Roadmap
 
-## Summary
+## Why
 SearchSpoolを単なるWeb検索MCPサーバーから、AIエージェント向けの軽量・低コスト・高精度な統合検索・情報取得基盤へ発展させるための中長期ロードマップ。
-
-## Motivation
 - 001-poc で基本機能は実証済みだが、実運用に必要な信頼性・品質・管理機能が不足
 - DDG上流ブロック、SearXNGレート制限など外部依存の脆弱性が顕在化
 - 複数エージェントの並列利用における公平性・キャッシュ共有・予算管理が未実装

@@ -9,6 +9,11 @@ pub struct SearchResult {
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<String>,
+    /// Blake3 hex digest of the cached page body, when available.
+    /// Sourced from the page cache `raw_hash` at result-construction time;
+    /// `None` for results whose URLs have no cached page yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
 }
 
 impl SearchResult {
@@ -24,6 +29,7 @@ impl SearchResult {
             snippet: snippet.into(),
             source: source.into(),
             published: None,
+            content_hash: None,
         }
     }
     pub fn domain(&self) -> String {

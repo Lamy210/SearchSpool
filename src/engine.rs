@@ -550,12 +550,17 @@ impl Engine {
                         terms.iter().any(|t| low.contains(t))
                     })
                     .unwrap_or_else(|| page.text.lines().next().unwrap_or(""));
-                out.push(SearchResult::new(
+                let mut r = SearchResult::new(
                     page.url.clone(),
                     page.title.clone(),
                     snippet.chars().take(240).collect::<String>(),
                     "local-cache",
-                ));
+                );
+                // Provenance: local-cache hits carry the Blake3 hash of
+                // the stored raw bytes; live web-backend hits have no
+                // fetched body and therefore leave this field absent.
+                r.content_hash = page.content_hash.clone();
+                out.push(r);
             }
         }
         out

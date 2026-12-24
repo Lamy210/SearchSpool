@@ -550,12 +550,14 @@ impl Engine {
                         terms.iter().any(|t| low.contains(t))
                     })
                     .unwrap_or_else(|| page.text.lines().next().unwrap_or(""));
-                out.push(SearchResult::new(
+                let mut sr = SearchResult::new(
                     page.url.clone(),
                     page.title.clone(),
                     snippet.chars().take(240).collect::<String>(),
                     "local-cache",
-                ));
+                );
+                sr.content_hash = page.content_hash.clone();
+                out.push(sr);
             }
         }
         out

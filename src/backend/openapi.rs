@@ -201,6 +201,7 @@ impl SearchBackend for OpenApiBackend {
                                 snippet: snip,
                                 source: "openapi".to_string(),
                                 published: None,
+                                content_hash: None,
                             },
                         )
                     })

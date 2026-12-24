@@ -1,12 +1,12 @@
 # Tasks — SearchSpool Enhancement Roadmap
 
 ## P0: Reliability & Core Quality
-- [🟡] SearXNG engine-level state management (per-engine circuit breaker, routing weights)
+- [✅] SearXNG engine-level state management (per-engine circuit breaker, routing weights)
   - ✅ Engine attribution parsing (`engine`/`engines` fields → `searxng:<engine>` source)
   - ✅ Unresponsive engine logging via `tracing::warn!`
-  - ❌ Per-engine circuit breaker within SearXNG (ADR-0007)
-  - ❌ Dynamic routing weights by engine reliability
-- [ ] Search backend budget tracking (daily/monthly caps per provider)
+  - ✅ Per-engine circuit breaker within SearXNG (ADR-0007)
+  - ✅ Dynamic routing weights by engine reliability
+- [✅] Search backend budget tracking (daily/monthly caps per provider)
 - [🟡] Provenance metadata enrichment (fetch time, publish date, content hash)
   - ✅ `fetched_at` and `published_date` tracked in cache and model
   - ❌ `content_hash` exposure in search results (exists as `raw_hash` in cache)

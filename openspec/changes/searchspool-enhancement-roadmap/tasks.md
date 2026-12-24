@@ -15,9 +15,9 @@
 - [ ] Security regression test suite expansion
 
 ## P1: Developer Search Foundation
-- [🟡] Local Docs Index schema design (SQLite FTS5)
+- [✅] Local Docs Index schema design (SQLite FTS5)
   - ✅ Schema defined: `local_docs` + `local_docs_fts` (unicode61 tokenizer)
-  - ⏳ Rust struct & ingestion stub pending
+  - ✅ Rust struct & ingestion stub implemented (`LocalDoc`, `ingest()`, `search()`)
 - [ ] Documentation ingestion pipeline (sitemap, llms.txt, GitHub releases)
 - [ ] GitHub Issues/PR/Releases search integration
 - [ ] Batch fetch & search-and-fetch MCP tools

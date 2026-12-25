@@ -1325,4 +1325,40 @@ mod tests {
         let page_l2 = c.get_page(&canon).expect("page must exist via L2");
         assert_eq!(page_l2.content_hash.as_deref(), Some(expected.as_str()));
     }
+
+    #[test]
+    fn content_hash_none_when_raw_hash_absent() {
+        // Defensive contract: if raw_hash is None (e.g., legacy row or
+        // corrupted DB), content_hash must resolve to None rather than
+        // panicking or producing a bogus value.
+        let c = SearchCache::open_in_memory().unwrap();
+        let url = "https://example.com/legacy";
+        let canon = crate::urlutil::canonicalize(url);
+        let raw = b"legacy-body";
+        c.put_page(url, &canon, "Legacy", "body text", raw, 3600);
+        // Simulate a row with missing raw_hash by calling row_to_page
+        // directly with None in the raw_hash position.
+        let blob = zstd_compress(b"body text").unwrap();
+        let synthetic_row: PageRow = (
+            url.to_string(),
+            "Legacy".to_string(),
+            blob,
+            1000,
+            4600,
+            None,
+            None,
+            "web_fetch".to_string(),
+            String::new(),
+            None,
+            0,
+            None, // raw_hash absent
+        );
+        let page = c
+            .row_to_page(&canon, synthetic_row)
+            .expect("row_to_page must succeed");
+        assert_eq!(
+            page.content_hash, None,
+            "content_hash must be None when raw_hash is absent"
+        );
+    }
 }

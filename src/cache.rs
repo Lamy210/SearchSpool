@@ -914,6 +914,7 @@ impl SearchCache {
                     policy_fp: policy_fp.to_string(),
                     vary: vary.map(|s| s.to_string()),
                     must_revalidate,
+                    content_hash: None,
                 }),
                 now + ttl_secs,
             ),

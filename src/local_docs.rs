@@ -30,7 +30,13 @@ pub struct LocalDoc {
 
 impl LocalDoc {
     /// Build a new `LocalDoc`, computing `content_hash` and `fetched_at` automatically.
-    pub fn new(source: impl Into<String>, url: impl Into<String>, title: impl Into<String>, body: impl Into<String>, doc_version: Option<String>) -> Self {
+    pub fn new(
+        source: impl Into<String>,
+        url: impl Into<String>,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        doc_version: Option<String>,
+    ) -> Self {
         let body = body.into();
         let mut hasher = Sha256::new();
         hasher.update(body.as_bytes());
@@ -57,7 +63,8 @@ pub fn ingest(docs: &[LocalDoc], db_path: &str) -> Result<usize, String> {
         return Ok(0);
     }
     let conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
-    conn.pragma_update(None, "busy_timeout", 5000).map_err(|e| e.to_string())?;
+    conn.pragma_update(None, "busy_timeout", 5000)
+        .map_err(|e| e.to_string())?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let mut stmt = tx
         .prepare_cached(
@@ -91,7 +98,8 @@ pub fn search(db_path: &str, query: &str, limit: usize) -> Result<Vec<LocalDoc>,
         return Ok(Vec::new());
     }
     let conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
-    conn.pragma_update(None, "busy_timeout", 5000).map_err(|e| e.to_string())?;
+    conn.pragma_update(None, "busy_timeout", 5000)
+        .map_err(|e| e.to_string())?;
     let sql = "SELECT d.source, d.doc_version, d.url, d.title, d.body, d.fetched_at, d.content_hash
                FROM local_docs_fts f
                JOIN local_docs d ON d.id = f.rowid
@@ -136,12 +144,25 @@ mod tests {
         let db = tmp.path().to_str().unwrap();
         // Initialise schema (normally done by Cache::init_db).
         let conn = rusqlite::Connection::open(db).unwrap();
-        conn.execute_batch(include_str!("../schema/local_docs.sql")).unwrap();
+        conn.execute_batch(include_str!("../schema/local_docs.sql"))
+            .unwrap();
         drop(conn);
 
         let docs = vec![
-            LocalDoc::new("rust-std", "std::vec::Vec", "Vec<T>", "A contiguous growable array type", Some("1.85.0".into())),
-            LocalDoc::new("tokio", "tokio::spawn", "spawn", "Spawn a future onto the Tokio runtime", None),
+            LocalDoc::new(
+                "rust-std",
+                "std::vec::Vec",
+                "Vec<T>",
+                "A contiguous growable array type",
+                Some("1.85.0".into()),
+            ),
+            LocalDoc::new(
+                "tokio",
+                "tokio::spawn",
+                "spawn",
+                "Spawn a future onto the Tokio runtime",
+                None,
+            ),
         ];
         assert_eq!(ingest(&docs, db).unwrap(), 2);
 

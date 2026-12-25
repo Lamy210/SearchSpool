@@ -903,7 +903,10 @@ impl SearchCache {
                     policy_fp: policy_fp.to_string(),
                     vary: vary.map(|s| s.to_string()),
                     must_revalidate,
-                    raw_hash_hex: None,
+                    // L1 must carry the same provenance hash as the DB row:
+                    // recompute from the raw bytes so a fresh put → get hit
+                    // exposes raw_hash_hex identically to an L2 read.
+                    raw_hash_hex: Some(hex::encode(blake3::hash(raw).as_bytes())),
                 }),
                 now + ttl_secs,
             ),

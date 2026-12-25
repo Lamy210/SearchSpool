@@ -1417,7 +1417,7 @@ impl Engine {
         // Provenance enrichment (P0): attach content_hash from page cache.
         for r in &mut ranked {
             if r.content_hash.is_none() {
-                let canonical = crate::cache::canonicalize(&r.url);
+                let canonical = crate::urlutil::canonicalize(&r.url);
                 r.content_hash = self.cache.get_content_hash(&canonical);
             }
         }
@@ -1627,7 +1627,7 @@ impl Engine {
                     let cache_ref = &this.cache;
                     for r in &mut ranked {
                         if r.content_hash.is_none() {
-                            let canonical = crate::cache::canonicalize(&r.url);
+                            let canonical = crate::urlutil::canonicalize(&r.url);
                             r.content_hash = cache_ref.get_content_hash(&canonical);
                         }
                     }

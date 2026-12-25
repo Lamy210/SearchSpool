@@ -6,10 +6,10 @@
   - ✅ Unresponsive engine logging via `tracing::warn!`
   - ✅ Per-engine circuit breaker within SearXNG (ADR-0007) — `EngineBreakerRegistry` with Closed/Open/HalfOpen states, exponential backoff cooldown, `MAX_TRACKED_ENGINES` (256) cap, clock-injectable tests
   - ✅ Dynamic routing weights by engine reliability — `reliability_weight()` penalized by state (HalfOpen=0.5×, Open=0.0), results sorted descending by weight, snapshotted once per response
-- [ ] Search backend budget tracking (daily/monthly caps per provider)
+- [x] Search backend budget tracking (daily/monthly caps per provider)
 - [✅] Provenance metadata enrichment (fetch time, publish date, content hash)
   - ✅ `fetched_at` and `published_date` tracked in cache and model
-  - ✅ `content_hash` exposure in search results (Blake3 hex via `raw_hash` in cache, threaded through `CachedPage` and `SearchResult`)
+  - ✅ `content_hash` exposed in search results via `raw_hash_hex` from cache (`CachedPage` → `SearchResult`)
 - [✅] Version-aware result filtering for developer queries (implemented via `query_version()`, `rank_results_for_query_version()`, `doc_version` parameter)
 - [ ] Parallel load test (30+ concurrent agent sessions)
 - [ ] Security regression test suite expansion

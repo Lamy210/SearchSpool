@@ -559,7 +559,9 @@ impl Engine {
                 // Provenance: local-cache hits carry the Blake3 hash of
                 // the stored raw bytes; live web-backend hits have no
                 // fetched body and therefore leave this field absent.
-                r.content_hash = page.content_hash.clone();
+                if let Some(h) = &page.raw_hash_hex {
+                    r.content_hash = Some(h.clone());
+                }
                 out.push(r);
             }
         }

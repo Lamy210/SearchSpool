@@ -62,11 +62,10 @@ pub struct CachedPage {
     /// (`no-cache` / `must-revalidate` / `proxy-revalidate`): such rows
     /// are NEVER eligible for stale-if-error serving (ADR-0014).
     pub must_revalidate: bool,
-    /// Blake3 content hash (hex-encoded) for provenance. Populated on
-    /// cache retrieval; absent only for legacy rows inserted before
-    /// this field existed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content_hash: Option<String>,
+    /// Blake3 hash of the raw fetched content (hex-encoded). Used for
+    /// deduplication and provenance tracking; exposed via SearchResult.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_hash_hex: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -163,7 +162,7 @@ type PageRow = (
     String,
     Option<String>,
     i64,
-    Option<Vec<u8>>,
+    Vec<u8>,
 );
 
 /// Fingerprint of the fetch security posture. Pages stamped with a
@@ -416,6 +415,11 @@ impl SearchCache {
             raw_hash,
         ) = row;
         let text = String::from_utf8(zstd_decompress(&blob).ok()?).ok()?;
+        let raw_hash_hex = if raw_hash.is_empty() {
+            None
+        } else {
+            Some(hex::encode(&raw_hash))
+        };
         Some(std::sync::Arc::new(CachedPage {
             url,
             canonical: canonical.to_string(),
@@ -429,7 +433,7 @@ impl SearchCache {
             policy_fp,
             vary,
             must_revalidate: must_revalidate != 0,
-            content_hash: raw_hash.map(|h| hex::encode(&h)),
+            raw_hash_hex,
         }))
     }
 
@@ -459,7 +463,7 @@ impl SearchCache {
                     r.get::<_, Option<String>>(8)?.unwrap_or_default(),
                     r.get(9)?,
                     r.get::<_, i64>(10).unwrap_or(0),
-                    r.get(11).ok(),
+                    r.get::<_, Vec<u8>>(11).unwrap_or_default(),
                 ))
             };
             if only_fresh {
@@ -899,7 +903,7 @@ impl SearchCache {
                     policy_fp: policy_fp.to_string(),
                     vary: vary.map(|s| s.to_string()),
                     must_revalidate,
-                    content_hash: Some(hex::encode(&raw_hash)),
+                    raw_hash_hex: None,
                 }),
                 now + ttl_secs,
             ),
@@ -1316,28 +1320,28 @@ mod tests {
         c.put_page(url, &canon, "Prov", "body text", raw, 3600);
         let page = c.get_page(&canon).expect("page must exist");
         assert_eq!(
-            page.content_hash.as_deref(),
+            page.raw_hash_hex.as_deref(),
             Some(expected.as_str()),
-            "content_hash must be hex-encoded Blake3 of raw bytes"
+            "raw_hash_hex must be hex-encoded Blake3 of raw bytes"
         );
         // L2 path (invalidate L1 to force DB read) must also carry it.
         c.invalidate_page_l1(&canon);
         let page_l2 = c.get_page(&canon).expect("page must exist via L2");
-        assert_eq!(page_l2.content_hash.as_deref(), Some(expected.as_str()));
+        assert_eq!(page_l2.raw_hash_hex.as_deref(), Some(expected.as_str()));
     }
 
     #[test]
-    fn content_hash_none_when_raw_hash_absent() {
-        // Defensive contract: if raw_hash is None (e.g., legacy row or
-        // corrupted DB), content_hash must resolve to None rather than
+    fn raw_hash_hex_none_when_raw_hash_empty() {
+        // Defensive contract: if raw_hash is empty (e.g., legacy row or
+        // corrupted DB), raw_hash_hex must resolve to None rather than
         // panicking or producing a bogus value.
         let c = SearchCache::open_in_memory().unwrap();
         let url = "https://example.com/legacy";
         let canon = crate::urlutil::canonicalize(url);
         let raw = b"legacy-body";
         c.put_page(url, &canon, "Legacy", "body text", raw, 3600);
-        // Simulate a row with missing raw_hash by calling row_to_page
-        // directly with None in the raw_hash position.
+        // Simulate a row with empty raw_hash by calling row_to_page
+        // directly with Vec::new() in the raw_hash position.
         let blob = zstd_compress(b"body text").unwrap();
         let synthetic_row: PageRow = (
             url.to_string(),
@@ -1351,14 +1355,14 @@ mod tests {
             String::new(),
             None,
             0,
-            None, // raw_hash absent
+            Vec::new(), // raw_hash absent
         );
         let page = c
             .row_to_page(&canon, synthetic_row)
             .expect("row_to_page must succeed");
         assert_eq!(
-            page.content_hash, None,
-            "content_hash must be None when raw_hash is absent"
+            page.raw_hash_hex, None,
+            "raw_hash_hex must be None when raw_hash is empty"
         );
     }
 }

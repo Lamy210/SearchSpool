@@ -11,8 +11,8 @@
   - ✅ `fetched_at` and `published_date` tracked in cache and model
   - ✅ `content_hash` exposure in search results — `SearchResult.content_hash` plumbed from page cache `raw_hash` via `get_content_hash()`
 - [✅] Version-aware result filtering for developer queries (implemented via `query_version()`, `rank_results_for_query_version()`, `doc_version` parameter)
-- [ ] Parallel load test (30+ concurrent agent sessions)
-- [ ] Security regression test suite expansion
+- [✅] Parallel load test (30+ concurrent agent sessions) — `parallel_load_32_concurrent_searches` + `parallel_load_concurrent_fetch_and_search` in tests/integration.rs
+- [✅] Security regression test suite expansion — 6 new tests: is_blocked_ip coverage, embedded credentials, non-http schemes, CGNAT/IPv6-mapped, DNS rebinding, URL hard limit
 
 ## P1: Developer Search Foundation
 - [ ] Local Docs Index schema design (SQLite FTS5)

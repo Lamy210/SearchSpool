@@ -9,8 +9,9 @@ pub struct SearchResult {
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<String>,
-    /// Blake3 hash of the raw fetched content (hex-encoded). Provenance
-    /// metadata for deduplication and freshness tracking.
+    /// Blake3 hash of the raw fetched content (hex-encoded), exposed as
+    /// provenance when served from local cache. Absent for live
+    /// web-backend results where no page fetch occurred.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
 }

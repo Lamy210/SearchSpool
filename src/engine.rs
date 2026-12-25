@@ -556,6 +556,9 @@ impl Engine {
                     snippet.chars().take(240).collect::<String>(),
                     "local-cache",
                 );
+                // Provenance: local-cache hits carry the Blake3 hash of
+                // the stored raw bytes; live web-backend hits have no
+                // fetched body and therefore leave this field absent.
                 if let Some(h) = &page.raw_hash_hex {
                     r.content_hash = Some(h.clone());
                 }

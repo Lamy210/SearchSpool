@@ -581,6 +581,34 @@ impl SearchCache {
         }
     }
 
+    /// Query the Blake3 content hash of a cached page by canonical URL.
+    /// Returns the lowercase hex-encoded hash, or None if no fresh page exists.
+    pub fn get_content_hash(&self, canonical: &str) -> Option<String> {
+        // Check L1 first to avoid a DB query when the page is memory-resident.
+        if let Some((page, exp)) = self.l1_page.get(canonical) {
+            if exp > now_secs() {
+                // L1 CachedPage doesn't carry raw_hash; fall through to DB
+                // only if we actually need the hash. But we can avoid the DB
+                // round-trip for pages that aren't cached at all.
+                let _ = page; // used only for existence check above
+            }
+        }
+        let conn = self.db.lock().ok()?;
+        let hash_bytes: Vec<u8> = conn
+            .query_row(
+                "SELECT raw_hash FROM pages WHERE canonical=?1 AND expires_at>?2",
+                params![canonical, now_secs()],
+                |r| r.get(0),
+            )
+            .ok()?;
+        // Convert bytes to lowercase hex without pulling in the `hex` crate.
+        let hex_str: String = hash_bytes
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Some(hex_str)
+    }
+
     /// Drop only the L1 entry (benchmark cold-path measurement).
     pub fn invalidate_page_l1(&self, canonical: &str) {
         self.l1_page.invalidate(canonical);

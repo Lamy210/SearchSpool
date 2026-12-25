@@ -1660,3 +1660,295 @@ async fn web_fetch_extracts_pdf_text() {
         .unwrap();
     assert!(out.text.contains("HelloPdfWorld"), "{}", out.text);
 }
+
+// ── Security regression suite (P0 roadmap: security expansion) ──────
+
+#[test]
+fn is_blocked_ip_covers_all_reserved_ranges() {
+    use searchspool::fetch::is_blocked_ip;
+    use std::net::IpAddr;
+
+    let blocked: Vec<IpAddr> = [
+        // loopback
+        "127.0.0.1",
+        "::1",
+        // RFC1918 private
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        // link-local / metadata
+        "169.254.169.254",
+        "fe80::1",
+        // CGNAT 100.64.0.0/10
+        "100.64.0.1",
+        "100.127.255.255",
+        // multicast / broadcast
+        "224.0.0.1",
+        "255.255.255.255",
+        "ff02::1",
+        // unspecified
+        "0.0.0.0",
+        "::",
+        // TEST-NETs
+        "192.0.2.1",
+        "198.51.100.1",
+        "203.0.113.1",
+        // benchmarking
+        "198.18.0.1",
+        // IPv6 ULA
+        "fc00::1",
+        // IPv6 site-local (deprecated fec0::/10)
+        "fec0::1",
+        // IPv6 documentation
+        "2001:db8::1",
+        // IPv4-mapped IPv6 wrapping private
+        "::ffff:10.0.0.1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        // reserved 240/4
+        "240.0.0.1",
+        // 0.0.0.0/8
+        "0.1.2.3",
+    ]
+    .iter()
+    .map(|s| s.parse().unwrap())
+    .collect();
+
+    for ip in &blocked {
+        assert!(is_blocked_ip(*ip), "should block {ip}");
+    }
+
+    let allowed: Vec<IpAddr> = ["8.8.8.8", "1.1.1.1", "2001:4860:4860::8888"]
+        .iter()
+        .map(|s| s.parse().unwrap())
+        .collect();
+    for ip in &allowed {
+        assert!(!is_blocked_ip(*ip), "should allow {ip}");
+    }
+}
+
+#[tokio::test]
+async fn ssrf_embedded_credentials_rejected() {
+    let cfg = Config {
+        searxng_urls: vec![],
+        allow_private_addrs: false,
+        respect_robots: false,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let err = engine
+        .web_fetch("http://user:password@example.com/page", None, None, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("credentials"), "err: {err}");
+}
+
+#[tokio::test]
+async fn ssrf_non_http_schemes_rejected() {
+    let cfg = Config {
+        searxng_urls: vec![],
+        allow_private_addrs: false,
+        respect_robots: false,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    for url in [
+        "ftp://example.com/file",
+        "gopher://example.com/",
+        "data:text/html,<script>alert(1)</script>",
+        "javascript:alert(1)",
+        "ws://example.com/socket",
+    ] {
+        let err = engine.web_fetch(url, None, None, None).await.unwrap_err();
+        assert!(
+            err.contains("scheme") || err.contains("refused"),
+            "url={url} err={err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ssrf_cgnat_and_ipv6_mapped_refused() {
+    // CGNAT 100.64/10 and IPv6-mapped IPv4 private must be refused
+    // when allow_private_addrs is false.
+    let cfg = Config {
+        searxng_urls: vec![],
+        allow_private_addrs: false,
+        respect_robots: false,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    // Literal IPv4 CGNAT addresses are refused at validate_url time.
+    for url in [
+        "http://100.64.0.1/internal",
+        "http://100.127.255.255/status",
+    ] {
+        let err = engine.web_fetch(url, None, None, None).await.unwrap_err();
+        assert!(
+            err.contains("non-public") || err.contains("refused"),
+            "url={url} err={err}"
+        );
+    }
+    // IPv6-mapped IPv4 private in bracket notation: the URL parser treats
+    // `[::ffff:a00:1]` as a hostname, so it fails at DNS resolution rather
+    // than at validate_url. The critical property is that the request never
+    // reaches a private address — DNS failure is an acceptable refusal path.
+    // Direct is_blocked_ip coverage for ::ffff:10.0.0.1 and ::ffff:127.0.0.1
+    // is in the unit test `is_blocked_ip_covers_all_reserved_ranges`.
+    for url in ["http://[::ffff:10.0.0.1]/", "http://[::ffff:127.0.0.1]/"] {
+        let err = engine.web_fetch(url, None, None, None).await.unwrap_err();
+        assert!(
+            err.contains("non-public")
+                || err.contains("refused")
+                || err.contains("DNS")
+                || err.contains("lookup"),
+            "url={url} err={err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ssrf_dns_rebinding_hostname_to_private_rejected() {
+    // A hostname that resolves to a loopback/private address must be
+    // refused at resolve_and_pin time (post-DNS check), even when the
+    // hostname itself is not a literal IP.
+    // "localhost" resolves to 127.0.0.1 on every system.
+    let cfg = Config {
+        searxng_urls: vec![],
+        allow_private_addrs: false,
+        respect_robots: false,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let err = engine
+        .web_fetch("http://localhost/page", None, None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("non-public") || err.contains("refused"),
+        "err: {err}"
+    );
+}
+
+#[tokio::test]
+async fn ssrf_url_over_hard_limit_rejected() {
+    let cfg = Config {
+        searxng_urls: vec![],
+        allow_private_addrs: false,
+        respect_robots: false,
+        max_url_chars: 200,
+        ..Default::default()
+    };
+    let engine = Engine::build_in_memory(cfg).unwrap();
+    let long_url = format!("https://example.com/{}", "a".repeat(300));
+    let err = engine
+        .web_fetch(&long_url, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("hard limit") || err.contains("characters"),
+        "err: {err}"
+    );
+}
+
+// ── Parallel load test (P0 roadmap: 30+ concurrent agents) ──────────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn parallel_load_32_concurrent_searches() {
+    // 32 concurrent distinct queries against the mock backend — models
+    // 30+ parallel agent sessions. Failures are counted, not excluded.
+    // Uses Fast mode with generous overall timeout to avoid singleflight
+    // contention inherent in Deep mode's multi-backend fan-out against a
+    // single mock endpoint. The property under test is data-race freedom
+    // and cache/engine correctness under concurrency, not raw throughput
+    // (the bench harness with --load-agents measures that separately).
+    let mock = start_mock().await;
+    let cfg = Config {
+        searxng_urls: vec![mock.base.clone()],
+        allow_private_addrs: true,
+        respect_robots: false,
+        search_overall_fast_ms: 30000,
+        backend_timeout_fast_ms: 15000,
+        ..Default::default()
+    };
+    let engine = std::sync::Arc::new(Engine::build_in_memory(cfg).unwrap());
+    let n = 32usize;
+    let mut futs = Vec::with_capacity(n);
+    for i in 0..n {
+        let e = engine.clone();
+        futs.push(async move {
+            // Each query is unique (nonce-style) to prevent cache hits from
+            // masking concurrency bugs.
+            let q = format!("loadagent-{i}-{}", std::process::id());
+            let t0 = std::time::Instant::now();
+            let r = e
+                .web_search(&q, Some(2), Category::General, None, Mode::Fast, None, None)
+                .await;
+            (t0.elapsed().as_millis() as u64, r.is_ok())
+        });
+    }
+    let results = futures_util::future::join_all(futs).await;
+    let ok = results.iter().filter(|r| r.1).count();
+    let errors = n - ok;
+    let mut lat: Vec<u64> = results.iter().map(|r| r.0).collect();
+    lat.sort_unstable();
+    let p50 = lat[lat.len() / 2];
+    let p95 = lat[(lat.len() * 95) / 100];
+    let max = *lat.last().unwrap();
+    println!("parallel_load: n={n} ok={ok} errors={errors} p50={p50}ms p95={p95}ms max={max}ms");
+    // At least 90% must succeed; transient singleflight/contention failures
+    // in a mock environment are acceptable — the invariant is no panics, no
+    // data corruption, and no deadlocks.
+    assert!(
+        ok >= (n * 9) / 10,
+        "expected >= 90% success, got {ok}/{n} (errors={errors})"
+    );
+    // Backend must have been hit at least once.
+    assert!(
+        mock.search_hits.load(Ordering::SeqCst) >= 1,
+        "search_hits={} expected >= 1",
+        mock.search_hits.load(Ordering::SeqCst)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn parallel_load_concurrent_fetch_and_search() {
+    // Mixed workload: 16 concurrent fetches + 16 concurrent searches
+    // exercising cache, breaker, and budget paths under contention.
+    let mock = start_mock().await;
+    let engine = std::sync::Arc::new(Engine::build_in_memory(test_cfg(&mock)).unwrap());
+    let n = 16usize;
+    // Heterogeneous async blocks need boxing: each `async move` has its own
+    // anonymous type, so a single Vec cannot hold both shapes.
+    let mut futs: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> =
+        Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let e = engine.clone();
+        futs.push(Box::pin(async move {
+            let url = format!("{}/page", e.cfg.searxng_urls[0].trim_end_matches("/search"));
+            let _ = e.web_fetch(&url, None, Some(500), None).await;
+        }));
+        let e2 = engine.clone();
+        futs.push(Box::pin(async move {
+            let q = format!("mixed workload query{i}zz");
+            let _ = e2
+                .web_search(
+                    &q,
+                    Some(5),
+                    Category::General,
+                    None,
+                    Mode::Fast,
+                    Some(500),
+                    None,
+                )
+                .await;
+        }));
+    }
+    futures_util::future::join_all(futs).await;
+    // No panic = success. Cache must be usable after concurrent access.
+    let stats = engine.cache().stats();
+    assert!(
+        stats.pages > 0 || stats.searches > 0,
+        "cache stats: {stats:?}"
+    );
+}

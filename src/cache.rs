@@ -62,6 +62,9 @@ pub struct CachedPage {
     /// (`no-cache` / `must-revalidate` / `proxy-revalidate`): such rows
     /// are NEVER eligible for stale-if-error serving (ADR-0014).
     pub must_revalidate: bool,
+    /// Blake3 hash of the raw fetched bytes (hex-encoded). Used as a
+    /// stable content identifier for provenance tracking and dedup.
+    pub content_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -409,6 +412,8 @@ impl SearchCache {
             must_revalidate,
         ) = row;
         let text = String::from_utf8(zstd_decompress(&blob).ok()?).ok()?;
+        // Fetch content_hash separately (avoids bloating the hot-path tuple).
+        let content_hash = self.query_content_hash(canonical);
         Some(std::sync::Arc::new(CachedPage {
             url,
             canonical: canonical.to_string(),
@@ -422,7 +427,26 @@ impl SearchCache {
             policy_fp,
             vary,
             must_revalidate: must_revalidate != 0,
+            content_hash,
         }))
+    }
+
+    /// Retrieve the blake3 content hash (hex-encoded) for a cached page.
+    /// Returns None if the row doesn't exist or the hash is empty.
+    fn query_content_hash(&self, canonical: &str) -> Option<String> {
+        let conn = self.db.lock().ok()?;
+        let hash: Vec<u8> = conn
+            .query_row(
+                "SELECT raw_hash FROM pages WHERE canonical=?1",
+                params![canonical],
+                |r| r.get(0),
+            )
+            .ok()?;
+        if hash.is_empty() {
+            None
+        } else {
+            Some(hex::encode(&hash))
+        }
     }
 
     fn query_page_row(
@@ -890,6 +914,7 @@ impl SearchCache {
                     policy_fp: policy_fp.to_string(),
                     vary: vary.map(|s| s.to_string()),
                     must_revalidate,
+                    content_hash: None,
                 }),
                 now + ttl_secs,
             ),

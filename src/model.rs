@@ -9,6 +9,10 @@ pub struct SearchResult {
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published: Option<String>,
+    /// Blake3 content hash (hex) of the underlying page bytes, when available.
+    /// Exposed for provenance tracking and client-side dedup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
 }
 
 impl SearchResult {
@@ -24,6 +28,7 @@ impl SearchResult {
             snippet: snippet.into(),
             source: source.into(),
             published: None,
+            content_hash: None,
         }
     }
     pub fn domain(&self) -> String {

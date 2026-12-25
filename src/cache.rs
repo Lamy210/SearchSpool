@@ -601,12 +601,11 @@ impl SearchCache {
                 |r| r.get(0),
             )
             .ok()?;
-        // Convert bytes to lowercase hex without pulling in the `hex` crate.
-        let hex_str: String = hash_bytes
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        Some(hex_str)
+        Some(
+            blake3::Hash::from_bytes(hash_bytes.try_into().ok()?)
+                .to_hex()
+                .to_string(),
+        )
     }
 
     /// Drop only the L1 entry (benchmark cold-path measurement).

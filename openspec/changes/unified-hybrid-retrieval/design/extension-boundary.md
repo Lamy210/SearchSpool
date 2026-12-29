@@ -1,7 +1,7 @@
 # 拡張機構と外部パッケージの境界（後続 Change 提案）
 
 ## 目的とスコープ
-本 Change の R01–R18 を変更せず、将来の用途別検索拡張に備える。実装・依存追加・新規 MCP ツール公開は本 Change の対象外。外部パッケージの候補リポジトリは `Lamy210/SearchSpool-Extensions`（作成未確認）。
+本 Change の R01–R18 を変更せず、将来の用途別検索拡張に備える。実装・依存追加・新規 MCP ツール公開は本 Change の対象外。外部パッケージは [Lamy210/SearchSpool-Extensions](https://github.com/Lamy210/SearchSpool-Extensions) で管理する。設計Draft PRは [SearchSpool-Extensions #1](https://github.com/Lamy210/SearchSpool-Extensions/pull/1)。
 
 ## 責務
 - Core: 検索計画、認可、予算、根拠、索引、ランキング、互換性、SDK 契約。
@@ -22,4 +22,4 @@
 - 取得元・許諾・保持期限・根拠を追跡できる。
 
 ## 次アクション
-独立 Change `extension-framework` で SDK、manifest、プロファイル、配布、隔離、評価を設計し、専門パッケージは別リポジトリで管理する。R08/R10/R11/R12 との重複、ライセンス、MSRV、性能、OpenSpec strict 検証を実装承認前に確認する。本文は設計上の考慮事項であり、既存要件数・タスク数を変更しない。
+別リポジトリの [extension-framework](https://github.com/Lamy210/SearchSpool-Extensions/tree/docs/extension-framework-design/openspec/changes/extension-framework) で SDK、manifest、プロファイル、配布、隔離、評価を設計し、専門パッケージを管理する。R08/R10/R11/R12 との重複、ライセンス、MSRV、性能、OpenSpec strict 検証を実装承認前に確認する。本文は設計上の考慮事項であり、既存要件数・タスク数を変更しない。

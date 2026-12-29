@@ -1,16 +1,16 @@
-# Unified hybrid retrieval
+# 統合ハイブリッド検索
 
-## Why
-SearchSpool currently provides compact web search and SQLite FTS5 local documentation helpers. Agents still need separate code search and repeated file reads. Provide native high-precision retrieval without requiring Semble, QMD, Python, GPU or paid APIs.
+## 背景・目的
+現在のSearchSpoolはコンパクトなWeb検索とSQLite FTS5によるローカル文書検索補助を提供する。エージェントは別途コード検索や繰り返しのファイル読み込みを必要としている。Semble、QMD、Python、GPU、有料APIを必須としない高精度な検索機能を自前で提供する。
 
-## Scope
-Code, Markdown/OpenSpec, configuration, Git history/diffs, multiple repositories, cached web pages, PDF and Office. Hybrid lexical, semantic and structural retrieval, optional reranking, evidence references and bounded context output. Existing web tools and default build remain compatible.
+## スコープ
+コード、Markdown/OpenSpec、設定、Git履歴・差分、複数リポジトリ、Webキャッシュ、PDF・Office。キーワード・意味・構造の統合検索、任意の再ランキング、根拠参照、コンテキスト量の制御を提供する。既存Webツールとデフォルトビルドの互換性を維持する。
 
-## Relationship to existing work
-Extends searchspool-enhancement-roadmap P1 local docs and P2 hybrid/reranking tasks; do not implement duplicate pipelines. ADR-0008 and local_docs remain compatible. Existing Tor, budget and SearXNG work is a separate lane; this change does not alter network routing.
+## 既存開発との関係
+searchspool-enhancement-roadmapのP1ローカル文書、P2ハイブリッド検索・再ランキングを拡張し、重複実装を避ける。ADR-0008とlocal_docsの互換性を維持する。Tor、予算管理、SearXNGは別の担当領域であり、本変更ではネットワーク経路を変更しない。
 
-## Non-goals
-Training foundation models, writing a new vector database, unrestricted filesystem access, arbitrary MCP shell execution, mandatory remote inference.
+## 対象外
+基盤モデルの学習、ベクトルDBの完全自作、無制限のファイルアクセス、MCP経由の任意シェル実行、必須のリモート推論。
 
-## Impact
-Optional Cargo features, local index storage, new read-only MCP tools and CLI administration. All dependencies and performance targets require verification before implementation promotion. This PR is design only.
+## 影響
+任意のCargo feature、ローカル索引、読み取り専用MCPツール、管理CLIを追加する。依存関係と性能目標は実装採用前に検証する。本PRは設計のみ。

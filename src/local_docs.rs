@@ -2,7 +2,8 @@
 //!
 //! Provides a `LocalDoc` model and ingestion helpers for offline / embedded
 //! documentation (stdlib, framework docs, GitHub releases, etc.). The schema
-//! lives in `schema/local_docs.sql` and is initialised by `Cache::init_db()`.
+//! lives in `schema/local_docs.sql`; callers must execute it on their own
+//! connection (the web-page cache does not manage this table).
 //!
 //! See ADR-0008 and `openspec/changes/searchspool-enhancement-roadmap/design.md`.
 

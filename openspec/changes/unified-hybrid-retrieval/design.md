@@ -37,7 +37,7 @@ Precision指定時は上位30件をローカルCross Encoderで再評価し、�
 CLI案：index add/status/update/remove、model install/list、search、context ingest、doctor。MCPから任意コマンドを実行しない。応答は世代、縮退理由、ソース・リビジョン・位置・抜粋・スコア根拠・参照ID、切り詰め状態、次のoffsetを含む。参照IDは不透明、範囲限定、有効期限付きとし、原文取得もポリシーに従う。トークン予算はシリアライズ済み応答を対象に保守的な推定器も用いる。取り込んだログのエラーと終了コードを保持する。RTK相当のGit・テスト・JSONフィルターは任意のローカルCLI取り込み機能とし、失敗の根拠を黙って破棄しない。
 
 ## 実行環境・配置
-デフォルトビルドは軽量のまま維持する。任意feature：local-search、semantic、precision、codegraph、git-history、office、context。Fastはキーワード・静的埋め込み、Balancedは密ベクトル＋キーワード、Precisionは再ランキング＋グラフ。Researchは制限付き複数段階調査（既存Webのresearchモードとは別契約）。Web専用ではモデルをロードしない。
+デフォルトビルドは軽量のまま維持する。任意feature：local-search、semantic、precision、codegraph、git-history、office、context。Fastはキーワード・静的埋め込み、Balancedは密ベクトル＋キーワード、Precisionは再ランキング＋グラフ。Researchは制限付き複数段階調査（既存Webの mode=research とは別契約。MCP応答に contract: "unified-retrieval/v1" を含め、strategy=research は本Changeの自律調査契約を指す）。Web専用ではモデルをロードしない。
 Macで機密コードを処理し、VPSは共有Web検索/SearXNGと明示的に許可された索引のみを担当する。既存HTTPデーモンは単一ユーザーの信頼境界であり、公開インスタンスに機密索引を公開しない。ワークスペース別クォータ、有限キュー、CPUワーカー上限、メモリ・ディスク上限、キャンセル、公平なスケジューリングを設ける。初期メモリ予算Fast 1 GiB、Balanced 4 GiB、Precision 8 GiBは未実測の仮説。逼迫時は取り込みを先に停止し、その後明示的に縮退する。オフラインモードではモデル取得を含む外部通信を禁止する。
 
 ## セキュリティ・障害モード
@@ -50,7 +50,7 @@ nDCG@10、Recall@10、MRR、根拠の正確性、タスク完了、ツール定�
 暫定基準：コードnDCGはSemble以上、Recall@10は0.90以上、日本語検索改善、ウォームp95はFast 50ms/Balanced 300ms/Precision 2秒、同等再現率でgrep+read比80%トークン削減、Filesystem比50%タスク時間削減。失敗と信頼区間を報告し、実測前に性能を断言しない。AGENTS.mdの既存Web回帰基準を維持する。30並列エージェントと24時間連続稼働を試験する。任意featureとして段階導入し、旧索引を保持し、feature無効化でロールバックする。自動移行・破壊的変更は行わない。
 
 ## 追加設計と優先規則
-本Changeは生成LLM非依存（Embedding/Rerankerのみ）。重いモデルや意味解析器は任意ワーカーに分離する。既存ADR-0011の単一利用者を維持し、同一信頼境界内で明示的に根拠を共有する。登録rootのみ自動検出、認可取消時fail closed。検索・読み取り以外のファイル操作は対象外、feedback:writeは別権限。初期パラメータ・性能値は実測前の提案である。個別設計が本章を具体化し、既存Web仕様を上書きしない。矛盾がある場合はより厳しい安全条件を適用し、設計レビューで解消する。
+本Changeは生成LLM非依存（Embedding/Rerankerのみ）。重いモデルや意味解析器は任意ワーカーに分離する。既存[ADR-0011 single-user trust boundary](../../../docs/adr/0011-daemon-runtime-observability.md)の単一利用者を維持し、同一信頼境界内で明示的に根拠を共有する。登録rootのみ自動検出、認可取消時fail closed。検索・読み取り以外のファイル操作は対象外、feedback:writeは別権限。初期パラメータ・性能値は実測前の提案である。個別設計が本章を具体化し、既存Web仕様を上書きしない。矛盾がある場合はより厳しい安全条件を適用し、設計レビューで解消する。
 | 要件 | 詳細設計 |
 |---|---|
 | R01 | [自律調査](design/autonomous-retrieval.md) |

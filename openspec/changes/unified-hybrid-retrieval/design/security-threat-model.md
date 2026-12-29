@@ -1,6 +1,6 @@
 # セキュリティ・障害設計
 要件 R11 / 全フェーズのリリースゲート。
-資産: 原文、埋め込み、索引、Git履歴、モデル、根拠ref、評価、資格情報。信頼境界: OSユーザー、登録workspace、共有agent scope、IPC、外部Web、モデル取得。既存ADR-0006/0009/0010/0011/0015-tor-transportを維持。マルチテナント隔離は非目標。認証できないscopeでは拒否し、監査ログは個人情報や本文を記録しない。
+資産: 原文、埋め込み、索引、Git履歴、モデル、根拠ref、評価、資格情報。信頼境界: OSユーザー、登録workspace、共有agent scope、IPC、外部Web、モデル取得。既存[ADR-0006 transports security](../../../../docs/adr/0006-transports-security-posture.md)/[ADR-0009 fetch identity](../../../../docs/adr/0009-fetch-identity-policy-budget.md)/[ADR-0010 policy propagation](../../../../docs/adr/0010-policy-propagation-robots-rfc304.md)/[ADR-0011 single-user trust boundary](../../../../docs/adr/0011-daemon-runtime-observability.md)/[ADR-0015 Tor transport](../../../../docs/adr/0015-tor-transport.md)を維持。マルチテナント隔離は非目標。認証できないscopeでは拒否し、監査ログは個人情報や本文を記録しない。
 | 脅威 | 防止 | 試験 |
 |---|---|---|
 | root越境・TOCTOU | open時descriptor相対/リンク非追跡、認可再検証、未対応は安全側拒否 | symlink入替、..、case差、hardlink方針 |

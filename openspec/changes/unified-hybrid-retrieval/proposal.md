@@ -7,7 +7,7 @@
 コード、Markdown/OpenSpec、設定、Git履歴・差分、複数リポジトリ、Webキャッシュ、PDF・Office。キーワード・意味・構造の統合検索、任意の再ランキング、根拠参照、コンテキスト量の制御を提供する。既存Webツールとデフォルトビルドの互換性を維持する。
 
 ## 既存開発との関係
-searchspool-enhancement-roadmapのP1ローカル文書、P2ハイブリッド検索・再ランキングを拡張し、重複実装を避ける。ADR-0008とlocal_docsの互換性を維持する。Tor、予算管理、SearXNGは別の担当領域であり、本変更ではネットワーク経路を変更しない。
+searchspool-enhancement-roadmapのP1ローカル文書、P2ハイブリッド検索・再ランキングを拡張し、重複実装を避ける。[ADR-0008 cache integrity](../../../docs/adr/0008-cache-integrity-revalidation-eviction.md)とlocal_docsの互換性を維持する。Tor、予算管理、SearXNGは別の担当領域であり、本変更ではネットワーク経路を変更しない。
 
 ## 対象外
 基盤モデルの学習、ベクトルDBの完全自作、無制限のファイルアクセス、MCP経由の任意シェル実行、必須のリモート推論。

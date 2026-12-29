@@ -2,7 +2,7 @@
 Status: proposed. Date: 2026-12-29.
 
 ## 背景
-既存ADR-0001の軽量Rust・stdio、ADR-0003のSQLite/trigram、ADR-0011の単一ユーザーを維持しながら、Semble非依存の高精度ローカル検索と根拠共有を実現する。既存006/014はdense/learned rerankerをWeb側の非目標としており、enhancement-roadmapは重量MLのコア組込を除外している。
+既存[ADR-0001 軽量Rust・stdio](0001-rust-rmcp-single-binary.md)、[ADR-0003 SQLite/trigram](0003-cache-sqlite-wal-fts5-trigram.md)、[ADR-0011 単一ユーザー](0011-daemon-runtime-observability.md)を維持しながら、Semble非依存の高精度ローカル検索と根拠共有を実現する。既存006/014はdense/learned rerankerをWeb側の非目標としており、enhancement-roadmapは重量MLのコア組込を除外している。
 
 ## 提案
 SQLiteを正本、既存FTSと単純vector scanを測定基準とし、Tantivy/ANNは実測価値がある場合のみ任意採用。重大な解析・重い埋め込み/再ランキングは署名・ハッシュ検証された任意ローカルworkerに分離する。生成LLM・外部推論・GPUを必須化しない。検索ルール・構造グラフ・出典による予算付き自律調査を行う。既存Web tools/transport/default featureは維持し、ローカル機能にのみ追加する。同一OS利用者と明示許可されたscope内で共有し、マルチテナントは対象外。技術確定はPoC/レビュー後。

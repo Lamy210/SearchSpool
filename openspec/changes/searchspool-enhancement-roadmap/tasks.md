@@ -18,7 +18,7 @@
 - [✅] Local Docs Index schema design (SQLite FTS5) — `src/local_docs.rs` (`LocalDoc` struct, `ingest()`/`search()`/`init_schema()`/`sanitize_fts_query()` free fns, `schema/local_docs.sql` with unicode61 tokenizer + sync triggers). Schema init idempotent; FTS query sanitization strips operator characters.
 - [✅] Documentation ingestion pipeline (sitemap, llms.txt) — `ingest_from_origin()` + `discover_urls()` in `src/local_docs.rs` (ADR-0016). Discovers via llms.txt/sitemap fallback, fetches pages through SSRF-guarded Fetcher, extracts HTML via `extract_html()`, batch-ingests into FTS5. Bounded at 64 pages per origin. GitHub releases deferred to follow-up slice.
 - [✅] GitHub Issues/PR/Releases search integration — `GithubBackend` extended with `/search/issues` and `/repos/{owner}/{repo}/releases` endpoints (parallel fan-out via `tokio::join!`). Issues include repo name prefix and creation date; releases extract owner/repo from query tokens. Shared error handling via `handle_response()`. 4 new unit tests.
-- [ ] Batch fetch & search-and-fetch MCP tools
+- [✅] Batch fetch & search-and-fetch MCP tools — `batch_fetch()` (1..16 URLs, parallel SSRF-guarded, 24k token cap) + `search_and_fetch()` (search → auto-fetch top N results) in `src/engine.rs`; MCP tool handlers + param structs (`BatchFetchParams`, `SearchAndFetchParams`) in `src/mcp.rs`. 4 tests pass.
 - [ ] Research session evidence bundle format
 - [ ] Agent cache sharing protocol
 

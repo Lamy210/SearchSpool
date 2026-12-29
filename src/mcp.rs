@@ -66,6 +66,38 @@ pub struct WebFetchParams {
     pub offset: Option<usize>,
 }
 
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct BatchFetchParams {
+    #[schemars(description = "1..16 http(s) URLs to fetch in parallel")]
+    pub urls: Vec<String>,
+    #[schemars(description = "Optional focus query applied to each fetch")]
+    pub query: Option<String>,
+    #[schemars(description = "Token budget per URL; batch total capped ~24k")]
+    pub token_budget: Option<usize>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct SearchAndFetchParams {
+    #[schemars(description = "Search query")]
+    pub query: String,
+    #[schemars(description = "Max search results (default 8)")]
+    pub count: Option<usize>,
+    #[schemars(description = "general|docs|github|papers|packages")]
+    pub category: Option<String>,
+    #[schemars(description = "Language code e.g. en, ja (optional)")]
+    pub language: Option<String>,
+    #[schemars(description = "fast (default) | balanced | deep | research")]
+    pub mode: Option<String>,
+    #[schemars(description = "Token budget for search output (default 1500)")]
+    pub search_token_budget: Option<usize>,
+    #[schemars(description = "Token budget per fetched page (default 3000)")]
+    pub fetch_token_budget: Option<usize>,
+    #[schemars(description = "Docs version e.g. 1.75 (optional)")]
+    pub doc_version: Option<String>,
+    #[schemars(description = "How many top results to fetch (1..8, default 3)")]
+    pub fetch_top_n: Option<usize>,
+}
+
 const CATEGORIES: &[&str] = &[
     "general",
     "docs",
@@ -213,6 +245,106 @@ impl SearchSpoolServer {
             .await
         {
             Ok(out) => ok_result(out.text),
+            Err(e) => err_result(e),
+        }
+    }
+
+    #[tool(
+        description = "Fetch 1..16 URLs in parallel through the SSRF-guarded engine. Each returns extracted text within its token budget."
+    )]
+    pub async fn batch_fetch(
+        &self,
+        Parameters(p): Parameters<BatchFetchParams>,
+    ) -> Result<CallToolResult, McpError> {
+        if p.urls.is_empty() || p.urls.len() > 16 {
+            return Err(McpError::invalid_params(
+                "urls must contain 1..16 items",
+                None,
+            ));
+        }
+        match self
+            .engine
+            .batch_fetch(&p.urls, p.query.as_deref(), p.token_budget)
+            .await
+        {
+            Ok(results) => {
+                const BATCH_TOTAL_CAP: usize = 24_000;
+                let mut text = String::new();
+                let mut omitted = 0usize;
+                for (idx, (url, r)) in p.urls.iter().zip(results.iter()).enumerate() {
+                    let url_disp: String = url.chars().take(200).collect();
+                    let section = match r {
+                        Ok(o) => format!("## {url_disp}\n{}\n", o.text),
+                        Err(e) => format!("## {url_disp}\n(error: {e})\n"),
+                    };
+                    if crate::extract::estimate_tokens(&text)
+                        + crate::extract::estimate_tokens(&section)
+                        + 20
+                        > BATCH_TOTAL_CAP
+                    {
+                        omitted = p.urls.len() - idx;
+                        break;
+                    }
+                    text.push_str(&section);
+                }
+                if omitted > 0 {
+                    text.push_str(&format!(
+                        "[truncated: {omitted} URLs omitted \u{2014} batch token budget]"
+                    ));
+                }
+                ok_result(text.trim().to_string())
+            }
+            Err(e) => err_result(e),
+        }
+    }
+
+    #[tool(
+        description = "Search for a query, then automatically fetch the top results and return their extracted content. Single round-trip compound operation."
+    )]
+    pub async fn search_and_fetch(
+        &self,
+        Parameters(p): Parameters<SearchAndFetchParams>,
+    ) -> Result<CallToolResult, McpError> {
+        if p.query.trim().is_empty() {
+            return Err(McpError::invalid_params("query must be non-empty", None));
+        }
+        check_category_mode(&p.category, &p.mode)?;
+        match self
+            .engine
+            .search_and_fetch(
+                &p.query,
+                p.count,
+                Category::parse(p.category.as_deref()),
+                p.language.as_deref(),
+                Mode::parse(p.mode.as_deref()),
+                p.search_token_budget,
+                p.fetch_token_budget,
+                p.doc_version.as_deref(),
+                p.fetch_top_n,
+            )
+            .await
+        {
+            Ok((search_out, fetches)) => {
+                let mut text = format!("# Search Results\n{}\n", search_out.text);
+                for (i, f) in fetches.iter().enumerate() {
+                    let url = search_out
+                        .results
+                        .get(i)
+                        .map(|r| r.url.as_str())
+                        .unwrap_or("unknown");
+                    match f {
+                        Ok(out) => {
+                            text.push_str(&format!("\n---\n## Fetched: {url}\n{}\n", out.text));
+                        }
+                        Err(e) => {
+                            text.push_str(&format!(
+                                "\n---\n## Fetch failed: {url}\n(error: {e})\n"
+                            ));
+                        }
+                    }
+                }
+                ok_result(text.trim().to_string())
+            }
             Err(e) => err_result(e),
         }
     }

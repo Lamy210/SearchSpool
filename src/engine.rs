@@ -2334,6 +2334,129 @@ impl Engine {
         })
     }
 
+    /// Fetch multiple URLs in parallel, each through the SSRF-guarded
+    /// `web_fetch` path with per-URL token budgets. Results are returned
+    /// in input order. Bounded at 16 URLs per batch to prevent resource
+    /// exhaustion.
+    pub async fn batch_fetch(
+        &self,
+        urls: &[String],
+        query: Option<&str>,
+        token_budget: Option<usize>,
+    ) -> Result<Vec<Result<FetchOutput, String>>, String> {
+        if urls.is_empty() || urls.len() > 16 {
+            return Err("batch_fetch accepts 1..16 URLs".into());
+        }
+        use futures_util::StreamExt;
+        // Per-URL budget: divide a batch cap so one call cannot balloon context.
+        const BATCH_TOTAL_TOKEN_CAP: usize = 24_000;
+        let n = urls.len().clamp(1, 16);
+        let effective_budget = token_budget
+            .map(|b| b.min(BATCH_TOTAL_TOKEN_CAP / n).max(200))
+            .or(Some(BATCH_TOTAL_TOKEN_CAP / n));
+        let sem = Arc::new(tokio::sync::Semaphore::new(4));
+        let mut futs = futures_util::stream::FuturesUnordered::new();
+        for (i, u) in urls.iter().enumerate().take(16) {
+            let sem = sem.clone();
+            let u = u.clone();
+            let q = query.map(|s| s.to_string());
+            futs.push(async move {
+                let _permit = sem.acquire_owned().await;
+                let r = self
+                    .web_fetch(&u, q.as_deref(), effective_budget, None)
+                    .await;
+                (i, r)
+            });
+        }
+        type Tagged = Vec<(usize, Result<FetchOutput, String>)>;
+        let tagged_slot: Arc<std::sync::Mutex<Tagged>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let collect = {
+            let slot = tagged_slot.clone();
+            async move {
+                while let Some(pair) = futs.next().await {
+                    slot.lock().unwrap().push(pair);
+                }
+            }
+        };
+        let timed_out =
+            tokio::time::timeout(Duration::from_secs(self.cfg.batch_timeout_secs), collect)
+                .await
+                .is_err();
+        if timed_out {
+            let done = tagged_slot.lock().unwrap().len();
+            tracing::warn!(
+                "batch_fetch timed out after {}s ({done} of {} completed); returning partials",
+                self.cfg.batch_timeout_secs,
+                urls.len()
+            );
+            let have: std::collections::HashSet<usize> = tagged_slot
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(i, _)| *i)
+                .collect();
+            let mut slot = tagged_slot.lock().unwrap();
+            for i in 0..urls.len().min(16) {
+                if !have.contains(&i) {
+                    slot.push((
+                        i,
+                        Err(format!(
+                            "batch_fetch timeout after {}s",
+                            self.cfg.batch_timeout_secs
+                        )),
+                    ));
+                }
+            }
+        }
+        let mut tagged = std::mem::take(&mut *tagged_slot.lock().unwrap());
+        tagged.sort_by_key(|(i, _)| *i);
+        Ok(tagged.into_iter().map(|(_, r)| r).collect())
+    }
+
+    /// Search for a query, then fetch the top N results and return their
+    /// extracted content. A single round-trip compound operation for agents
+    /// that need to read what they find.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_and_fetch(
+        &self,
+        query: &str,
+        count: Option<usize>,
+        category: Category,
+        lang: Option<&str>,
+        mode: Mode,
+        search_token_budget: Option<usize>,
+        fetch_token_budget: Option<usize>,
+        doc_version: Option<&str>,
+        fetch_top_n: Option<usize>,
+    ) -> Result<(SearchOutput, Vec<Result<FetchOutput, String>>), String> {
+        let search_out = self
+            .web_search(
+                query,
+                count,
+                category,
+                lang,
+                mode,
+                search_token_budget,
+                doc_version,
+            )
+            .await?;
+        let top_n = fetch_top_n.unwrap_or(3).clamp(1, 8);
+        let urls: Vec<String> = search_out
+            .results
+            .iter()
+            .take(top_n)
+            .map(|r| r.url.clone())
+            .collect();
+        if urls.is_empty() {
+            return Ok((search_out, Vec::new()));
+        }
+        let fetches = self
+            .batch_fetch(&urls, Some(query), fetch_token_budget)
+            .await?;
+        Ok((search_out, fetches))
+    }
+
     pub fn stats(&self) -> CacheStats {
         self.cache.stats()
     }

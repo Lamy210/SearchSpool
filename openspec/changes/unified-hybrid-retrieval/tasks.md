@@ -1,32 +1,32 @@
-# Tasks
+# 実装タスク
 
-## 0 — baseline and decisions
-- [ ] Inventory existing OpenSpec and ADR overlap; map roadmap P1/P2 tasks to this change.
-- [ ] Freeze Semble/QMD/ripgrep/Filesystem baselines, datasets, hardware and token measurement.
-- [ ] Verify candidate crate/model licenses, MSRV, audit, native build, artifact hashes; record ADR and rejection reasons.
-## 1 — native search foundation
-- [ ] Workspace registration, ignore rules, authorization, quotas and traversal tests.
-- [ ] Versioned source/chunk catalog and legacy local_docs import without destructive migration.
-- [ ] Tree-sitter code chunks, Markdown/OpenSpec chunks, exact identifiers and Japanese tokenizer comparison.
-- [ ] FTS5 baseline and Tantivy PoC; select by measured quality/size.
-- [ ] Model registry, offline inference, static/dense embedding comparison.
-- [ ] Exact vector baseline and ANN PoC; verify recall and resource use.
-- [ ] Hybrid RRF, dedup, token-bounded output and MCP search.
-- [ ] Incremental generations, tombstones, crash recovery, cache invalidation.
-## 2 — precision
-- [ ] Cross encoder evaluation and explicit degraded mode.
-- [ ] Symbol graph, SCIP/LSP import, find_related, confidence and bounded expansion.
-- [ ] Japanese cross-language retrieval evaluation.
-## 3 — corpus expansion
-- [ ] Git history/diffs, multiple repositories and revision filters.
-- [ ] PDF/Office parsers with bounded resource use and source coordinates.
-- [ ] Web cache integration with retention and transport policy separation.
-## 4 — context and operations
-- [ ] Scoped expiring context references and read_context/context_search.
-- [ ] Local log ingestion and RTK-like deterministic filters preserving failures.
-- [ ] Optional features, resource scheduler, metrics, doctor and rollback documentation.
-## 5 — release gates
-- [ ] Human-reviewed held-out evaluation and ablation; publish measured results.
-- [ ] Security regression, crash/disk-full, 30 agents and 24h soak.
-- [ ] cargo fmt --check; cargo clippy --all-targets -- -D warnings; cargo test; cargo run --release -- bench; cargo audit; optional feature/platform matrix.
-- [ ] Validate OpenSpec and review architecture lane before implementation. All tasks remain unchecked in design PR.
+## 0 — 現状把握・技術選定
+- [ ] 既存OpenSpec・ADRの重複を棚卸しし、ロードマップP1/P2との対応を整理する。
+- [ ] Semble/QMD/ripgrep/Filesystemの比較条件、データセット、ハードウェア、トークン計測方法を固定する。
+- [ ] crate・モデルのライセンス、MSRV、監査、ネイティブビルド、ハッシュを検証し、ADRと不採用理由を記録する。
+## 1 — ネイティブ検索基盤
+- [ ] ワークスペース登録、除外規則、認可、クォータ、トラバーサル試験。
+- [ ] バージョン対応ソース・チャンクカタログと非破壊的なlocal_docs取り込み。
+- [ ] Tree-sitterコード分割、Markdown/OpenSpec分割、完全一致識別子、日本語トークナイザー比較。
+- [ ] FTS5基準とTantivy PoCを比較し、品質・容量で選定する。
+- [ ] モデル管理、オフライン推論、静的・密ベクトル埋め込み比較。
+- [ ] 完全ベクトル走査とANNのPoC、再現率・資源消費検証。
+- [ ] ハイブリッドRRF、重複排除、トークン制限付き出力、MCP search。
+- [ ] 差分世代、削除マーカー、クラッシュ復旧、キャッシュ無効化。
+## 2 — 高精度化
+- [ ] Cross Encoder評価と明示的な縮退モード。
+- [ ] シンボルグラフ、SCIP/LSP取り込み、find_related、確信度、上限付き展開。
+- [ ] 日本語からの言語横断検索評価。
+## 3 — 検索対象拡張
+- [ ] Git履歴・差分、複数リポジトリ、リビジョン絞り込み。
+- [ ] 資源上限と出典位置を備えたPDF/Officeパーサー。
+- [ ] 保持条件・通信経路分離を維持したWebキャッシュ統合。
+## 4 — コンテキスト・運用
+- [ ] 範囲・有効期限付き参照ID、read_context/context_search。
+- [ ] ローカルログ取り込み、失敗情報を保持するRTK相当の決定的フィルター。
+- [ ] 任意feature、資源スケジューラー、メトリクス、doctor、ロールバック文書。
+## 5 — リリース判定
+- [ ] 人手レビュー済みの独立評価とアブレーション、実測結果の公開。
+- [ ] セキュリティ回帰、クラッシュ・ディスク枯渇、30並列、24時間連続試験。
+- [ ] cargo fmt --check、cargo clippy --all-targets -- -D warnings、cargo test、cargo run --release -- bench、cargo audit、任意feature・プラットフォームの組み合わせ試験。
+- [ ] OpenSpec検証とアーキテクチャ担当レビューを実装前に行う。本設計PRでは全タスクを未完了とする。

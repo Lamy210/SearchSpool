@@ -1,46 +1,46 @@
 ## ADDED Requirements
 
-### Requirement: Native hybrid retrieval
-The system SHALL provide opt-in local lexical and semantic retrieval without requiring Semble, QMD, paid APIs or GPU.
-#### Scenario: Natural-language code query
-- **WHEN** an authorized workspace is indexed and a natural-language query is submitted
-- **THEN** results include ranked relevant chunks with source revision and exact locations within the requested token budget.
-#### Scenario: Model unavailable
-- **WHEN** local inference cannot run
-- **THEN** lexical retrieval remains available with an explicit degraded status and no external inference fallback.
+### Requirement: ネイティブハイブリッド検索
+システムはSemble、QMD、有料API、GPUを必須とせず、任意のローカルキーワード・意味検索を提供しなければならない（SHALL）。
+#### Scenario: 自然言語によるコード検索
+- **WHEN** 認可済みワークスペースが索引化され、自然言語の質問が入力された場合
+- **THEN** 指定トークン予算内で、ソースのリビジョンと正確な位置を含む関連チャンクを順位付きで返す。
+#### Scenario: モデル利用不能
+- **WHEN** ローカル推論を実行できない場合
+- **THEN** 外部推論へフォールバックせず、明示的な縮退状態とともにキーワード検索を提供する。
 
-### Requirement: Workspace and revision isolation
-The system SHALL enforce registered roots, current authorization, revision filters and transport policies across indexes and references.
-#### Scenario: Unauthorized source
-- **WHEN** a query or context reference targets an unauthorized or revoked workspace
-- **THEN** no content, snippet or sensitive metadata is returned.
-#### Scenario: Historical version
-- **WHEN** a revision is requested
-- **THEN** results are restricted to that revision or report unavailable.
+### Requirement: ワークスペースとリビジョンの分離
+システムは索引・参照全体に対して登録ルート、現在の認可、リビジョンフィルター、通信ポリシーを適用しなければならない（SHALL）。
+#### Scenario: 認可外ソース
+- **WHEN** 質問またはコンテキスト参照が認可外・認可取消済みワークスペースを対象とする場合
+- **THEN** 内容、抜粋、機密メタデータを返さない。
+#### Scenario: 過去バージョン
+- **WHEN** リビジョンが指定された場合
+- **THEN** 結果を指定リビジョンに限定するか、利用不能を報告する。
 
-### Requirement: Incremental consistent indexes
-The system SHALL publish complete index generations atomically and invalidate deleted or changed content.
-#### Scenario: Interrupted indexing
-- **WHEN** a process stops during generation construction
-- **THEN** incomplete generations are not searchable and recovery preserves the last valid authorized generation.
+### Requirement: 差分索引の整合性
+システムは完全な索引世代をアトミックに公開し、削除・変更された内容を無効化しなければならない（SHALL）。
+#### Scenario: 索引構築の中断
+- **WHEN** 世代構築中にプロセスが停止した場合
+- **THEN** 未完成世代は検索対象とせず、復旧時に最後の有効かつ認可済みの世代を保持する。
 
-### Requirement: Structured multi-source evidence
-The system SHALL support code, documents, Git history, cached web content and supported PDF/Office formats with source coordinates.
-#### Scenario: Unsupported document
-- **WHEN** a document cannot be parsed within limits
-- **THEN** ingestion reports the failure without fabricating text or blocking unrelated sources.
+### Requirement: 複数ソースの構造化された根拠
+システムはコード、文書、Git履歴、Webキャッシュ、対応PDF/Office形式を出典位置付きで扱わなければならない（SHALL）。
+#### Scenario: 未対応文書
+- **WHEN** 制限内で文書を解析できない場合
+- **THEN** テキストを捏造せず、他のソースを妨げずに取り込み失敗を報告する。
 
-### Requirement: Bounded context
-The system SHALL return compact untrusted evidence and scoped references for further reading.
-#### Scenario: Large output
-- **WHEN** evidence exceeds the token budget
-- **THEN** the response is bounded and indicates truncation and authorized continuation.
-#### Scenario: Imported test failure
-- **WHEN** a test log is compressed
-- **THEN** failure evidence and exit status are preserved.
+### Requirement: コンテキスト量の制御
+システムはコンパクトな信頼できない根拠データと、追加読み込み用の範囲限定参照を返さなければならない（SHALL）。
+#### Scenario: 大量出力
+- **WHEN** 根拠がトークン予算を超える場合
+- **THEN** 応答を予算内に制限し、切り詰めと認可済みの続きの取得方法を示す。
+#### Scenario: 取り込んだテストの失敗
+- **WHEN** テストログを圧縮する場合
+- **THEN** 失敗の根拠と終了ステータスを保持する。
 
-### Requirement: Existing web compatibility
-The system SHALL preserve existing default build and web tool behavior.
-#### Scenario: Web-only installation
-- **WHEN** local retrieval features are disabled
-- **THEN** no model is required or loaded and existing web tools remain available.
+### Requirement: 既存Web機能との互換性
+システムは既存デフォルトビルドとWebツールの動作を維持しなければならない（SHALL）。
+#### Scenario: Web専用インストール
+- **WHEN** ローカル検索featureが無効の場合
+- **THEN** モデルを要求・ロードせず、既存Webツールを利用可能とする。

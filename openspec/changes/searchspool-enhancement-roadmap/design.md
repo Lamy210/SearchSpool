@@ -37,6 +37,14 @@ Webキャッシュ(`pages`)とはライフサイクル・責務が異なるた�
 公平なキューイングはMoka L2キャッシュ + singleflight で実現。
 Research Sessionは一時ディレクトリにエビデンスバンドルとして保存。
 
+### ADR-0016: Documentation Ingestion Pipeline
+外部ドキュメント（プロジェクトdocs、API参照、リリースノート）を
+`local_docs` FTS5インデックスに取り込むパイプライン。
+`discover_urls()` が llms.txt → sitemap のフォールバックでURLを発見し、
+`ingest_from_origin()` が SSRFガード付きFetcher経由でページを取得・
+抽出・バッチ投入する。1オリジンあたり最大64ページに制限。
+GitHub Releases統合は後続スライスに延期。
+
 ## Security Considerations
 - SSRF/DNS Rebinding対策の維持
 - APIキーの外部送信防止

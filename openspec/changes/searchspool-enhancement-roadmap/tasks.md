@@ -16,7 +16,7 @@
 
 ## P1: Developer Search Foundation
 - [✅] Local Docs Index schema design (SQLite FTS5) — `src/local_docs.rs` (`LocalDoc` struct, `ingest()`/`search()`/`init_schema()`/`sanitize_fts_query()` free fns, `schema/local_docs.sql` with unicode61 tokenizer + sync triggers). Schema init idempotent; FTS query sanitization strips operator characters.
-- [ ] Documentation ingestion pipeline (sitemap, llms.txt, GitHub releases)
+- [✅] Documentation ingestion pipeline (sitemap, llms.txt) — `ingest_from_origin()` + `discover_urls()` in `src/local_docs.rs` (ADR-0016). Discovers via llms.txt/sitemap fallback, fetches pages through SSRF-guarded Fetcher, extracts HTML via `extract_html()`, batch-ingests into FTS5. Bounded at 64 pages per origin. GitHub releases deferred to follow-up slice.
 - [ ] GitHub Issues/PR/Releases search integration
 - [ ] Batch fetch & search-and-fetch MCP tools
 - [ ] Research session evidence bundle format

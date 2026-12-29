@@ -5,11 +5,15 @@
 //! lives in `schema/local_docs.sql`; callers must execute it on their own
 //! connection (the web-page cache does not manage this table).
 //!
-//! See ADR-0008 and `openspec/changes/searchspool-enhancement-roadmap/design.md`.
+//! The async [`ingest_from_origin`] function orchestrates discovery (llms.txt /
+//! sitemap) → fetch → extract → ingest through the SSRF-guarded Fetcher.
+//!
+//! See ADR-0016 and `openspec/changes/searchspool-enhancement-roadmap/design.md`.
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 /// Initialize the local_docs schema on the given connection.
@@ -195,6 +199,153 @@ pub fn search(db_path: &str, query: &str, limit: usize) -> Result<Vec<LocalDoc>,
         out.push(r.map_err(|e| e.to_string())?);
     }
     Ok(out)
+}
+
+/// Maximum number of pages to fetch per origin ingestion run.
+/// Prevents unbounded crawling from large sitemaps.
+pub const MAX_PAGES_PER_INGEST: usize = 64;
+
+/// Discover documentation page URLs from an origin using the llms.txt /
+/// sitemap fallback chain (same discovery semantics as `LlmsTxtBackend`).
+///
+/// Returns up to `max_urls` absolute URLs. Origin-scoped misses (no llms.txt,
+/// no sitemap) return an empty vec — not an error.
+pub async fn discover_urls(
+    fetcher: &crate::fetch::Fetcher,
+    origin: &url::Url,
+    max_urls: usize,
+) -> Vec<String> {
+    let origin_s = origin.as_str().trim_end_matches('/').to_string();
+    let mut urls = Vec::new();
+
+    // Try llms.txt first.
+    for cand in ["/llms.txt", "/llms-full.txt"] {
+        let url = format!("{origin_s}{cand}");
+        if let Ok(fetched) = fetcher.fetch_url(&url).await {
+            if !fetched.is_html {
+                let text = crate::fetch::decode_body(&fetched.body, &fetched.content_type);
+                let base = url::Url::parse(&fetched.final_url).unwrap_or_else(|_| origin.clone());
+                let triples = crate::backend::llmstxt::parse_llms_txt(&text, &base);
+                for (_, abs_url, _) in triples {
+                    if urls.len() < max_urls && !urls.contains(&abs_url) {
+                        urls.push(abs_url);
+                    }
+                }
+                if !urls.is_empty() {
+                    return urls;
+                }
+            }
+        }
+    }
+
+    // Sitemap fallback.
+    let sm_url = format!("{origin_s}/sitemap.xml");
+    if let Ok(fetched) = fetcher.fetch_url(&sm_url).await {
+        if !fetched.is_html {
+            let text = crate::fetch::decode_body(&fetched.body, &fetched.content_type);
+            let (mut pages, children) = crate::backend::llmstxt::parse_sitemap(&text);
+            // Follow up to 3 child sitemaps if pages are empty.
+            for child in children.iter().take(3) {
+                if !pages.is_empty() {
+                    break;
+                }
+                if let Ok(cu) = origin.join(child) {
+                    if let Ok(cf) = fetcher.fetch_url(cu.as_str()).await {
+                        let ct = crate::fetch::decode_body(&cf.body, &cf.content_type);
+                        pages = crate::backend::llmstxt::parse_sitemap(&ct).0;
+                    }
+                }
+            }
+            for p in pages {
+                if urls.len() >= max_urls {
+                    break;
+                }
+                if !urls.contains(&p) {
+                    urls.push(p);
+                }
+            }
+        }
+    }
+
+    urls
+}
+
+/// Ingest documentation pages from an origin into the local_docs index.
+///
+/// Pipeline: discover URLs (llms.txt → sitemap) → fetch each page via the
+/// SSRF-guarded Fetcher → extract plaintext → batch-ingest into SQLite FTS5.
+///
+/// - `source`: provenance label stored in every `LocalDoc` (e.g. `"tokio-docs"`).
+/// - `doc_version`: optional version tag applied to all ingested docs.
+/// - Pages that fail to fetch or extract are skipped with a `tracing::warn!`.
+/// - At most [`MAX_PAGES_PER_INGEST`] pages are fetched per call.
+///
+/// Returns the number of documents successfully ingested.
+pub async fn ingest_from_origin(
+    fetcher: Arc<crate::fetch::Fetcher>,
+    origin: &url::Url,
+    source: &str,
+    doc_version: Option<String>,
+    db_path: &str,
+) -> Result<usize, String> {
+    let urls = discover_urls(&fetcher, origin, MAX_PAGES_PER_INGEST).await;
+    if urls.is_empty() {
+        tracing::warn!(%origin, "no documentation URLs discovered");
+        return Ok(0);
+    }
+
+    let mut docs = Vec::with_capacity(urls.len());
+    for page_url in &urls {
+        match fetcher.fetch_url(page_url).await {
+            Ok(fetched) => {
+                let raw_text = crate::fetch::decode_body(&fetched.body, &fetched.content_type);
+                let (title, body) = if fetched.is_html {
+                    let extracted = crate::extract::extract_html(&raw_text, &fetched.final_url);
+                    (extracted.title, extracted.text)
+                } else {
+                    // Markdown / plain text: derive title from first heading or URL.
+                    let title = raw_text
+                        .lines()
+                        .find(|l| l.starts_with('#'))
+                        .map(|l| l.trim_start_matches('#').trim().to_string())
+                        .unwrap_or_else(|| {
+                            url::Url::parse(page_url)
+                                .ok()
+                                .and_then(|u| {
+                                    u.path_segments()
+                                        .and_then(|mut s| s.by_ref().last())
+                                        .filter(|s| !s.is_empty())
+                                        .map(|s| s.to_string())
+                                })
+                                .unwrap_or_else(|| "page".to_string())
+                        });
+                    (title, raw_text)
+                };
+
+                if body.trim().is_empty() {
+                    tracing::warn!(url = %page_url, "empty body after extraction, skipping");
+                    continue;
+                }
+
+                docs.push(LocalDoc::new(
+                    source,
+                    &fetched.final_url,
+                    title,
+                    body,
+                    doc_version.clone(),
+                ));
+            }
+            Err(e) => {
+                tracing::warn!(url = %page_url, error = %e, "failed to fetch page, skipping");
+            }
+        }
+    }
+
+    if docs.is_empty() {
+        return Ok(0);
+    }
+
+    ingest(&docs, db_path)
 }
 
 #[cfg(test)]

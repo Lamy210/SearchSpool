@@ -10,9 +10,10 @@ AGENTS.mdは仕様駆動、依存最小化、有料API・GPUの非必須化、Ru
 
 ## 技術選定（PoC結果を条件とする）
 SQLiteをメタデータの正本とする。FTS5を基準にTantivy（BM25、独自トークナイザー）を比較し、索引の二重化に見合う実測効果がある場合のみ採用する。完全ベクトル走査/sqlite-vecとUSearch HNSWを比較し、小規模では完全走査、大規模では再現率基準を満たす場合にANNを採用する。Qdrantは将来の任意分散バックエンドとし必須化しない。
-Tree-sitterで構文チャンクを生成し、SCIP/LSPから解決済み参照を取り込む。言語サーバーの実行は必須としない。軽量基準はModel2Vec-rs、高精度候補はFastEmbed-rs/ONNX RuntimeまたはCandle（重量MLは任意ワーカー内で実行）。現行Sembleの比較基準はblink-code-16M-int8/Shimmer。Potion Code、CodeRankEmbed、多言語E5/BGE-M3/Qwen3 Embedding、BGE/Qwen Rerankerを比較する。モデル互換性とライセンスは未検証。
+Tree-sitterで構文チャンクを生成し、SCIP/LSPから解決済み参照を取り込む。言語サーバーの実行は必須としない。軽量基準はModel2Vec-rs、高精度候補はFastEmbed-rs/ONNX RuntimeまたはCandle（重量MLは任意ワーカー内で実行）。現行Sembleの比較基準はblink-code-16M-int8/Shimmer。Potion Code、CodeRankEmbed、多言語E5/BGE-M3/Qwen3 Embedding、BGE/Qwen Rerankerを比較する。監査対象7モデルのライセンスは一次確認済（[dependency-audit.md](design/dependency-audit.md)）。他候補のライセンスと全モデルの互換性・性能は未検証。
 モデルのダイジェスト、トークナイザー、次元数、正規化、質問・文書プレフィックス、量子化、リビジョンを固定する。リモートコード実行を禁止し、CLIによる明示許可なしにモデルを自動取得しない。採用前に保守状況、ライセンス（重みを含む）、MSRV、ネイティブリンク、バイナリサイズ、監査、macOS ARM64/Linux x64の互換性を確認する。
 参考：https://github.com/MinishLab/semble 、https://github.com/quickwit-oss/tantivy 、https://github.com/tree-sitter/tree-sitter 、https://github.com/unum-cloud/usearch 、https://github.com/Anush008/fastembed-rs 、https://github.com/asg017/sqlite-vec 、https://github.com/sourcegraph/scip
+依存関係の一次情報監査（crates.io / HF model card / README 由来の MSRV・license・版）は [依存関係監査](design/dependency-audit.md) を参照。3件のMSRV矛盾 (gitoxide 1.95, notify 1.91, tree-sitter 1.90 vs SearchSpool 1.89) を検出し、縮退パスまたはMSRV引き上げ判断を要する。
 
 ## データモデル
 SQLiteテーブル案：workspaces(id, canonical_root, policy_revision)、sources(id, workspace_id, kind, locator, revision, content_hash, parser_version)、chunks(id, source_id, ordinal, start_byte, end_byte, start_line, end_line, page, section, symbol, text_hash)、embeddings(chunk_id, model_fingerprint, vector_key)、edges(from_chunk,to_chunk,kind,confidence,provenance)、generations(id,state,manifest_hash)、context_refs(id,workspace_id,generation,expiry,content_hash)。

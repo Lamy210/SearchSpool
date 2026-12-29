@@ -71,3 +71,43 @@ Coreは（SHALL）公式・第三者同一IF/検証を適用し、独立配布�
 #### Scenario: 非公式拡張
 - **WHEN** 第三者の有効署名・互換bundleをローカルoperatorが選ぶ
 - **THEN** 公式と同一検証・承認を経た場合のみ利用でき、Core再ビルドを要求しない。
+
+### Requirement: HC-13 構造と意味の分離
+Coreは（SHALL）版別閉じたauthor schemaに加え、意味・trust・operator審査を独立して実施し、shape合格で実効権限を付与してはならない。
+#### Scenario: 形状合格でも不許可
+- **WHEN** schema合格のsourceに未登録adapter又は他package参照が含まれる
+- **THEN** semantic gateで拒否し通信も権限付与も行わない。
+
+#### Scenario: 重複キー
+- **WHEN** JSONに重複キー又は制限を超える深さ・総量が存在する
+- **THEN** 構造検証前に拒否する。
+
+### Requirement: HC-14 再現可能なprofile解決
+Coreは（SHALL）作者profileの自己package境界、operatorのみの複数lock合成、完全修飾ID、明示rank選択、予算上限を決定的に解決する。
+#### Scenario: 競合するpreset
+- **WHEN** operator合成profileに異なるrank presetが暗黙指定される
+- **THEN** activateを拒否して選択を求める。
+
+#### Scenario: 未承認任意source
+- **WHEN** 任意sourceだけが許可不足で必須条件が成立する
+- **THEN** 許可済みsourceのみで実行しpartialと理由を明示する。
+
+### Requirement: HC-15 世代・キャッシュ隔離
+Coreは（SHALL）profile fingerprintとauthoritative policy revision・generationによって検索cache/SingleFlight/ref/索引境界を分離し、revocation後の応答を公開しない。
+#### Scenario: 同一query異profile
+- **WHEN** 2つのprofileが同じqueryで異なるsource policyを持つ
+- **THEN** 異なるfingerprintで共用・誤返却を拒否する。
+
+#### Scenario: 期限切れcache
+- **WHEN** source権限が失効した旧cacheをreadする
+- **THEN** 旧内容を返さず既存policy判定を再実施する。
+
+### Requirement: HC-16 運用時の明示選択
+Coreは（SHALL）operatorが利用可能なprofile plan/拒否理由/有効版をdry-runで確認し、MCP外で起動profileを選べるようにする。未対応の専門検索を黙って別経路へ変更しない。
+#### Scenario: Web専用profile
+- **WHEN** Web専用instanceに専門profileが明示指定される
+- **THEN** 使用不能を診断し既存Web検索を専門検索の代用にしない。
+
+#### Scenario: 全source停止
+- **WHEN** 選択profileの全sourceが不許可又は利用不可になる
+- **THEN** unavailableを通知し正常0件と区別する。

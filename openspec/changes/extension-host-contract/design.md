@@ -49,3 +49,6 @@ P0 mandatory API費用 ¥0、既存ホスト内で追加VPS不要という設計
 - [TUF security](https://theupdateframework.io/docs/security/): rollback/freeze対策の将来候補。
 - [Wasmtime security](https://docs.wasmtime.dev/security.html): WASM隔離候補。import制限・DoS・OS実効隔離は実測要。デフォルト依存として採用しない。
 検索戦略: 公式仕様を優先しJSON Schema、SemVer、JSON-RPC、MCP、更新、署名、WASM、manifestを探索。重複版を除外し公式本文を照合済み。Coverageは契約と配布の8領域、Recallは候補網羅ではなく代表的方式、Precisionは出典と設計推論を区別、FeasibilityはPoC未実施。価格/性能/対応環境はunknown。
+
+## 7. 具体的なintegration契約
+[接続・運用契約](integration-sequences.md) は実コードの接点、複数profileの決定的解決、完全な権限交差、cache/SingleFlight/ref隔離と既存MCP公開条件を定義する。[P0 schema草案](contracts/README.md) は構造のみ。schema合格を署名・取得許諾・Core実装の合格と見なさない。

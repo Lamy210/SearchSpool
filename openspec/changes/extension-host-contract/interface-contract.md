@@ -55,3 +55,6 @@ Core-owned endpointはP1の限定read-only brokerのみ。workerから arbitrary
 
 ## 5. 互換性検証
 P0入力schemaと期待値を正本fixtureへ。same digest/cross-version/duplicate id/unknown grant/permission revocation/device failureを必ず試験。P1は実装前にfuzz、framing、sandbox、cancel、IPC conformance、OS別ネットワーク遮断を検証。公開SDKはlanguage-neutral schema + fixturesから開始し、Rust/Python/TypeScriptの便利wrapperは需要に応じ任意、Core再ビルド不要。
+
+## 6. P0 author schema / 具体的な利用契約
+[contracts/README.md](contracts/README.md) に形状とsemantic/trust/operatorゲートを分離した草案、[p0-draft.schema.json](contracts/p0-draft.schema.json) にmanifest/fileIndex/source/profileを追加。P0入力ではworker用fieldsと任意extension namespaceは未対応。Sourceのpermission_statusは作者がunknownのみ提示でき、profile.policy_revisionとlocked extension digestはCore内部ResolvedProfileが導出する（author schemaには含めない）。P0 Core版はexact match、安定版range/新型は独立承認。ここまでの広い型表は概念/後段も含むため、P0のshapeは当該schema、semantic判定は本契約と[接続・運用契約](integration-sequences.md)を正とする。4件のsemantic拒否fixtureは未実行。P0 author schemaは実行可能SDKではない。

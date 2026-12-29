@@ -17,3 +17,6 @@
 - [Extensions PR #1](https://github.com/Lamy210/SearchSpool-Extensions/pull/1) は配布・拡張作者側の契約。Coreの安全制約を変更しない。
 - [提案ADR-0017](../../../docs/adr/0017-extension-host-boundary.md)。
 - [設計](design.md)、[IF契約](interface-contract.md)、[タスク](tasks.md)。
+
+## 追加詳細化
+現行CLI/MCP/SearchBackend/cacheの接点と実際の利用を [integration-sequences.md](integration-sequences.md) に規定する。P0の構造用 [draft schema / fixtures](contracts/README.md) を提示し、semantic/trust/operator gateと分離する。独立MCP入口・workerは今回の対象外のまま。

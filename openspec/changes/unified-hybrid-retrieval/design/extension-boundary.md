@@ -23,3 +23,6 @@
 
 ## 次アクション
 別リポジトリの [extension-framework](https://github.com/Lamy210/SearchSpool-Extensions/tree/docs/extension-framework-design/openspec/changes/extension-framework) で SDK、manifest、プロファイル、配布、隔離、評価を設計し、専門パッケージを管理する。R08/R10/R11/R12 との重複、ライセンス、MSRV、性能、OpenSpec strict 検証を実装承認前に確認する。本文は設計上の考慮事項であり、既存要件数・タスク数を変更しない。
+
+## 詳細化（後続の独立OpenSpec）
+Core契約の正本を [extension-host-contract](../../extension-host-contract/proposal.md) に分離した。HC-01–HC-12、[IF](../../extension-host-contract/interface-contract.md)、依存タスクを定義し、Extensions側PR #1のEX契約と対応させる。P0は設定（source/profile/approved adapter）のみ、P1の外部workerは独立ゲート。第三者独立配布、operator CLI、grant/digest、版管理・署名・失効・復旧、MCP公開範囲を追加検討する。R01–R18の既存計画やリリースをこの後続Changeに依存させない。

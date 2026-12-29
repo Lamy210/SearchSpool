@@ -1,0 +1,9 @@
+# Web・ローカル・文書の統合
+要件 R10 / 依存: 既存Web経路、ローカル取り込み、認可。
+外部検索とローカル検索は同じ根拠型で統合するが、信頼境界・更新条件は分離。順序は許可workspace→local docs→許可済みWebキャッシュ→明示許可外部検索。鮮度/版が必要なら古いキャッシュを十分としない。検索結果は source_kind, source_id, revision/version, fetched_at, expiry, URL/相対path, coordinates, provenance, transport, stale を持つ。source familyのRRF比重は既存007/rank.rsを利用し、同じURLを複数エンジンが返しても独立根拠として数えない。
+既存 local_docs の URL置換schemaは非破壊で維持、版付きカタログに明示import（旧URLしかない場合版unknown）。009/012の公式Docs resolver・section FTS、015のWeb PDF抽出を再利用し、ローカルPDF/Office位置付き抽出のみ追加。PDFテキスト層のbest effort、DOCX段落/表、PPTXスライド、XLSXシート/セル、Git commit/hunk、OpenSpec requirement ID。画像PDFはunsupportedまたは任意worker（OCR別途同意）と明示。外部リンク・macro・数式を実行しない。Gitは範囲・revisionを固定し、hooks/checkoutなし。Docling公式対応形式を参考に、calamine/gix等を比較、未検証のパーサは必須にしない。
+Web設定の拡張は専用後続Changeに委ねる: SearXNG local/private/public-allowed、searx.spaceは候補カタログに限定、JSON有効かつ利用条件確認済みをallowlist化。SearXNG公式APIはJSON無効時403を返し公開ノードで無効の場合がある。403/429/CAPTCHAの回避目的の切替・Tor巡回を禁止。予算は送信前に原子的予約し永続化（別レーン、既存budget.rsとの整合を実装前に確認）。共有プロバイダーの枠を合算し、free quotaを超えない。Torは現行fetchのみでsearch backend directのため、tor-only統合検索はTor経路が検証済みの場合にだけ許可、未対応は拒否。既存010/016を弱めない。local-only/offlineで外部I/Oを禁止。
+## 重複整理（PR head e30a25ec / base f83fc52）
+001/004はキャッシュ・測定、002/ADR-0011は共有daemon/監視、003/011/017は品質・測定、005/ADR-0014はbreakerとstale、006/014はplanner・PRF、007/ADR-0004はRRF/MMR、008/ADR-0002はprovider opt-in、009/012はDocs/section、013/ADR-0003はtrigram優先の実測、015はWeb PDF、010/016/同名ADR-0015-tor-transportはTor。既存4 capability specと17個の番号付きchange、enhancement-roadmap、ADR全16ファイルを一覧・proposal/delta確認。roadmapは本ChangeでP1/P2の具体化を行うが完了扱いにしない。roadmap設計内のADR-0007/8/9の名称は実際のADR（concurrency/cache integrity/fetch identity）とずれ、0015も2ファイルある。番号単独ではなくファイル名で参照、既存ADRは改変しない。roadmapの単一ユーザー・重量MLコア外の制約を継承し、dense retrieval等が006/014で対象外だった点は本Changeのoptional local機能に限定して新設。Web側の非目標を変更しない。
+## 受入
+最新版要求で旧版を最新と表示しない、local-onlyのネットワーク0、Tor未検証で拒否、機密語混入0、キャッシュ保持期限切れ拒否、PDF/Office座標・版違いの検証。

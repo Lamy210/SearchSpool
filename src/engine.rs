@@ -1283,12 +1283,7 @@ impl Engine {
     /// Conditionally persist an evidence bundle when running in Research
     /// mode (ADR-0017). Failures are logged as warnings and never block
     /// the search response.
-    fn maybe_save_evidence(
-        &self,
-        mode: Mode,
-        query: &str,
-        output: &SearchOutput,
-    ) {
+    fn maybe_save_evidence(&self, mode: Mode, query: &str, output: &SearchOutput) {
         if mode != Mode::Research {
             return;
         }

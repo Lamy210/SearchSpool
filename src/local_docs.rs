@@ -51,7 +51,7 @@ pub fn sanitize_fts_query(query: &str) -> String {
 /// Format the current UTC time as an ISO-8601 / RFC 3339 string with
 /// millisecond precision (e.g. `2026-12-25T15:30:00.123Z`).
 /// Replaces the previous `chrono` dependency to avoid RUSTSEC-2026-0543.
-fn utc_now_rfc3339_millis() -> String {
+pub fn utc_now_rfc3339_millis() -> String {
     let dur = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();

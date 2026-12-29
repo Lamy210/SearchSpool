@@ -5,6 +5,7 @@ pub mod cache;
 pub mod config;
 pub mod daemon;
 pub mod engine;
+pub mod evidence;
 pub mod extract;
 pub mod fetch;
 pub mod local_docs;

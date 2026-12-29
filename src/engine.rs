@@ -1280,6 +1280,36 @@ impl Engine {
         }
     }
 
+    /// Conditionally persist an evidence bundle when running in Research
+    /// mode (ADR-0017). Failures are logged as warnings and never block
+    /// the search response.
+    fn maybe_save_evidence(
+        &self,
+        mode: Mode,
+        query: &str,
+        output: &SearchOutput,
+    ) {
+        if mode != Mode::Research {
+            return;
+        }
+        let bundle = crate::evidence::EvidenceBundle::from_search(
+            query,
+            "research",
+            &output.results,
+            output.backend_trace.clone(),
+            output.tokens_est,
+            output.cache_hit,
+        );
+        match bundle.save() {
+            Ok(path) => {
+                tracing::info!("research evidence bundle saved to {}", path.display());
+            }
+            Err(e) => {
+                tracing::warn!("failed to save research evidence bundle: {e}");
+            }
+        }
+    }
+
     /// Planner wrapper (change 006): computes the plan, executes
     /// supplementary subqueries (original always first) in
     /// Balanced/Deep/Research, fuses via RRF, caches under the original
@@ -1315,7 +1345,7 @@ impl Engine {
             category
         };
         if plan.subqueries.len() <= 1 {
-            return self
+            let out = self
                 .web_search_inner(
                     query,
                     count,
@@ -1331,7 +1361,9 @@ impl Engine {
                         deadline: None,
                     },
                 )
-                .await;
+                .await?;
+            self.maybe_save_evidence(mode, query, &out);
+            return Ok(out);
         }
         // Fused multi-subquery path.
         use std::sync::atomic::Ordering::Relaxed;
@@ -1461,13 +1493,15 @@ impl Engine {
             .tokens_search_out
             .fetch_add(tok as u64, Relaxed);
         traces.push(format!("planner:subqueries={}", plan.subqueries.len()));
-        Ok(SearchOutput {
+        let output = SearchOutput {
             tokens_est: tok,
             text,
             results: shown,
             cache_hit: false,
             backend_trace: traces,
-        })
+        };
+        self.maybe_save_evidence(mode, query, &output);
+        Ok(output)
     }
 
     #[allow(clippy::too_many_arguments)]

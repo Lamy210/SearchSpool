@@ -15,7 +15,7 @@
 - [✅] Security regression test suite expansion — 6 new tests: is_blocked_ip coverage, embedded credentials, non-http schemes, CGNAT/IPv6-mapped, DNS rebinding, URL hard limit
 
 ## P1: Developer Search Foundation
-- [✅] Local Docs Index schema design (SQLite FTS5) — `src/local_docs.rs` (`LocalDoc` struct, `ingest()`/`search()` free fns, ADR-0008, `schema/local_docs.sql` with unicode61 tokenizer + sync triggers). Note: `sanitize_fts_query` not yet present; tracked as follow-up.
+- [✅] Local Docs Index schema design (SQLite FTS5) — `src/local_docs.rs` (`LocalDoc` struct, `ingest()`/`search()`/`init_schema()`/`sanitize_fts_query()` free fns, `schema/local_docs.sql` with unicode61 tokenizer + sync triggers). Schema init idempotent; FTS query sanitization strips operator characters.
 - [ ] Documentation ingestion pipeline (sitemap, llms.txt, GitHub releases)
 - [ ] GitHub Issues/PR/Releases search integration
 - [ ] Batch fetch & search-and-fetch MCP tools

@@ -7,9 +7,42 @@
 //!
 //! See ADR-0008 and `openspec/changes/searchspool-enhancement-roadmap/design.md`.
 
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::time::SystemTime;
+
+/// Initialize the local_docs schema on the given connection.
+///
+/// Executes `schema/local_docs.sql` which creates the `local_docs` table,
+/// the `local_docs_fts` virtual table, and sync triggers. Safe to call
+/// multiple times (uses `IF NOT EXISTS`).
+pub fn init_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(include_str!("../schema/local_docs.sql"))
+        .map_err(|e| format!("failed to initialize local_docs schema: {e}"))
+}
+
+/// Sanitize a user-supplied query string for safe use with FTS5 `MATCH`.
+///
+/// FTS5 interprets characters like `"`, `*`, `(`, `)`, `-`, `+`, `^`,
+/// `{`, `}`, `:`, and `.` as query syntax. This function strips them
+/// to prevent injection of unintended FTS operators.
+/// Returns an empty string if nothing remains after sanitization.
+pub fn sanitize_fts_query(query: &str) -> String {
+    query
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c.is_whitespace() {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// Format the current UTC time as an ISO-8601 / RFC 3339 string with
 /// millisecond precision (e.g. `2026-12-25T15:30:00.123Z`).
@@ -127,9 +160,11 @@ pub fn ingest(docs: &[LocalDoc], db_path: &str) -> Result<usize, String> {
 }
 
 /// Search the local docs FTS index. Returns matching `LocalDoc`s ordered by
-/// BM25 rank. Empty query returns nothing.
+/// BM25 rank. The query is sanitized via [`sanitize_fts_query`] before use.
+/// Empty or fully-sanitized-away queries return nothing.
 pub fn search(db_path: &str, query: &str, limit: usize) -> Result<Vec<LocalDoc>, String> {
-    if query.trim().is_empty() {
+    let sanitized = sanitize_fts_query(query);
+    if sanitized.is_empty() {
         return Ok(Vec::new());
     }
     let conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
@@ -143,7 +178,7 @@ pub fn search(db_path: &str, query: &str, limit: usize) -> Result<Vec<LocalDoc>,
                LIMIT ?2";
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(rusqlite::params![query, limit as i64], |row| {
+        .query_map(rusqlite::params![sanitized, limit as i64], |row| {
             Ok(LocalDoc {
                 source: row.get(0)?,
                 doc_version: row.get(1)?,
@@ -174,13 +209,31 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_strips_fts_operators() {
+        assert_eq!(sanitize_fts_query("hello AND world"), "hello AND world");
+        assert_eq!(sanitize_fts_query("foo*bar"), "foo bar");
+        assert_eq!(sanitize_fts_query("\"quoted phrase\""), "quoted phrase");
+        assert_eq!(sanitize_fts_query("a-b+c^d"), "a b c d");
+        assert_eq!(sanitize_fts_query("!!!***"), "");
+        assert_eq!(sanitize_fts_query("  spaces  "), "spaces");
+        assert_eq!(sanitize_fts_query("rust::Vec<T>"), "rust Vec T");
+    }
+
+    #[test]
+    fn init_schema_is_idempotent() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let conn = rusqlite::Connection::open(tmp.path()).unwrap();
+        init_schema(&conn).unwrap();
+        // Calling again should not fail (IF NOT EXISTS).
+        init_schema(&conn).unwrap();
+    }
+
+    #[test]
     fn ingest_and_search_roundtrip() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let db = tmp.path().to_str().unwrap();
-        // Initialise schema (normally done by Cache::init_db).
         let conn = rusqlite::Connection::open(db).unwrap();
-        conn.execute_batch(include_str!("../schema/local_docs.sql"))
-            .unwrap();
+        init_schema(&conn).unwrap();
         drop(conn);
 
         let docs = vec![

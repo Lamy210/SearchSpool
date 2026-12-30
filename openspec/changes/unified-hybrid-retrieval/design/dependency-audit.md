@@ -19,7 +19,7 @@ SearchSpool プロジェクト MSRV = **1.89** (AGENTS.md 規定) に対する�
 | model2vec-rs | 0.6.1 | MIT | 1.88 | ✅ | 静的埋め込み | crates.ioは non-standard 表示、LICENSEファイル実確認でMIT |
 | candle-core | 0.11.1 | MIT/Apache-2.0 | (none) | ✅ | Rust推論 | |
 | candle-nn | 0.11.1 | MIT/Apache-2.0 | (none) | ✅ | | |
-| gitoxide | 0.62.0 | MIT/Apache-2.0 | **1.95** | ❌ +6 | Git履歴 | 重大矛盾 |
+| gix | 0.91.0 | MIT OR Apache-2.0 | **1.95** | ❌ +6 | Git履歴 | ライブラリ本体（gitoxide 0.62.0 は CLI umbrella で別 crate、同じく MSRV 1.95）。重大矛盾 |
 | lopdf | 0.48.0 | MIT | 1.88 | ✅ | PDF | |
 | pdf-extract | 0.12.1 | MIT | (none) | ✅ | PDF text | |
 | quick-xml | 0.43.0 | MIT | 1.86 | ✅ | DOCX/PPTX | |
@@ -49,11 +49,21 @@ SearchSpool プロジェクト MSRV = **1.89** (AGENTS.md 規定) に対する�
 - **mecab** 0.1.6: C++ MeCab の Rust バインディング、MSRV 不明、MIT。△ 外部C++依存。
 - **kuromoji-rs / sudachi-rs / kuromoji / sudachi / rs-mecab**: crates.io で NOT_FOUND。正式名が異なるまたは未公開。本PRの比較対象から除外。
 
-## MSRV 矛盾の解消方針
+## MSRV 矛盾の解消方針（2026-12-30 改訂）
 
-1. **gitoxide (1.95, +6)**: Git履歴取り込みはタスク§5.1 の任意機能。標準ライブラリ + `std::process::Command` で `git log`/`git diff` を呼び出す縮退パスを既定とし、gitoxide は MSRV 1.95 対応後の optional dependency として保持。
-2. **notify (1.91, +2)**: 既存の polling ベース監視 (`std::fs::metadata` + sleep) を基本実装とし、notify は `local-search` feature 有効時の optional dependency。MSRV 引き上げ (1.89 → 1.91) は別途 ADR で判断。
-3. **tree-sitter (1.90, +1)**: コード構文解析はタスク§3 の Phase 2。Phase 1 は regex + 行分割で対応し、tree-sitter は 1.90 対応後に採用判断。Rust 1.90 リリースでの自然解決を待つ。
+SearchSpool MSRV 1.89。矛盾: gix 0.91.0 = 1.95 (+6) / notify 9.0.1 = 1.91 (+2) / tree-sitter 0.27.3 = 1.90 (+1)。
+
+- **ビルド時**: `git-history` / `auto-index` / `codegraph` feature は既定 off。default ビルドは MSRV 1.89 を維持。
+- **feature 有効時**: それぞれ Rust ≥1.95 / ≥1.91 / ≥1.90 が必要。1.89 toolchain では有効化不可（コンパイルエラーであり、実行時縮退ではない）。
+- **実行時**: feature 込みでビルド済みでも、モデル/worker/資源不在時は明示縮退（既存設計どおり）。
+- **ADR 第一候補**: feature 単位 MSRV（default 1.89 維持、feature ごとに最小 toolchain を明記）。default MSRV 引き上げは PoC 後に別 ADR で判断。
+- **縮退パスを「既定の精度」にしない**: 行単位分割等を default ビルドの既定動作にすると、R02/R13 と nDCG 目標（Semble 以上）に衝突するため採用しない。縮退は feature 不在時の明示フォールバックに限定。
+- gix の旧バージョンで MSRV ≤1.89 が可能かは未検証（PoC §0.4）。
+
+### 個別対応
+1. **gix (1.95, +6)**: `git-history` feature に紐付け。未導入時は `std::process::Command` で git CLI を呼び出す縮退パスを §5.1 に用意。
+2. **notify (1.91, +2)**: `auto-index` feature に紐付け。未導入時は手動 stat polling（変更ヒントなし、定期走査）に縮退。
+3. **tree-sitter (1.90, +1)**: `codegraph` feature に紐付け。未導入時は行単位分割（関数・クラス境界の抽出なし）に縮退。Rust 1.90 リリースでの自然解決も加味。
 
 ## fastembed-rs 対応状況（README 一次確認、2026-12-30）
 
@@ -66,12 +76,23 @@ SearchSpool プロジェクト MSRV = **1.89** (AGENTS.md 規定) に対する�
 
 ## モデル license 検証状況
 
-候補7モデルの license は全て一次確認済（MIT または Apache-2.0）。license 面のブロッカーはなし。**採否は §0.4 PoC（性能・互換性・サイズ）後に確定**。残る未検証: 各モデルの macOS ARM64 / Linux x64 動作、実測性能、model2vec-rs の shimmer 対応、Qwen3 `qwen3` feature ビルド、ort（ONNX Runtime）のネイティブリンク、cargo audit、バイナリサイズ増加量。
+候補7モデルの license は全て一次確認済（MIT または Apache-2.0）。license 面のブロッカーはなし。**採否は §0.4 PoC（性能・互換性・サイズ）後に確定**。
+
+### 未検証項目（実装 PR §0.4 / PoC ブランチで実施）
+- 各モデルの macOS ARM64 / Linux x64 動作、実測性能
+- model2vec-rs の shimmer 対応可否
+- Qwen3-Embedding-0.6B の `qwen3` feature ビルド検証
+- ort（ONNX Runtime）のネイティブリンク、CPU backend 実測
+- cargo audit（候補 crate 全体の脆弱性チェック）
+- バイナリサイズ増加量（optional dependency 追加時）
+- **辞書データライセンス**: lindera-ipadic/unidic の crate license（MIT）と IPADIC/UniDic の**辞書データライセンスは別物**。再配布・同梱条件を個別に確認
+- **sqlite-vec 0.1.9 loadable extension**: rusqlite bundled での extension loading 可否、macOS ARM64 / Linux x64 でのロード経路
+- **gix 旧バージョンの MSRV**: 0.91.0 以前に MSRV ≤1.89 のリリースが存在するか
 
 ## 採否記録
 
 - 採用確定: なし（すべて §0.4 PoC 後の判断）
 - 候補維持: tantivy, usearch, lindera, vibrato, fastembed, model2vec-rs, candle-core/nn, lopdf, pdf-extract, quick-xml, calamine, sqlite-vec
-- 条件付き候補: gitoxide (MSRV引き上げ or 縮退), notify (MSRV引き上げ or polling), tree-sitter (MSRV+1 許容後)
+- 条件付き候補: gix (MSRV 1.95、git-history feature 既定 off + git CLI 縮退), notify (MSRV 1.91、auto-index feature 既定 off + stat polling 縮退), tree-sitter (MSRV 1.90、codegraph feature 既定 off + 行単位分割縮退)
 - 除外: kuromoji-rs, sudachi-rs (crates.io 不在)
-- ADR: 本表は §0.4 完了時に ADR-0017 として採否を確定する予定
+- ADR: 本表は §0.4 完了時に ADR-0018 として採否を確定する予定（ADR-0017 は extension-host-boundary に使用済み）

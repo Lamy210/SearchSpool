@@ -19,6 +19,25 @@ Circuit Breakerを採用。
 SQLite FTS5を初期採用。Tantivy/Linderaは実測比較後に採否判断。
 ドキュメントはチャンク単位で保存し、バージョン・ライセンスメタデータを付与。
 
+#### Schema Definition (v1)
+```sql
+CREATE TABLE IF NOT EXISTS local_docs(
+    id TEXT PRIMARY KEY,          -- content-derived key (blake3 of source_path + mtime)
+    source_path TEXT NOT NULL,    -- original file path or URL
+    title TEXT NOT NULL,
+    content_text TEXT NOT NULL,   -- extracted plain text (chunked if >2KB)
+    raw_hash BLOB NOT NULL,       -- blake3 hash for dedup/change detection
+    ingested_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    metadata_json TEXT            -- optional frontmatter/tags/version
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS local_docs_fts USING fts5(
+    id UNINDEXED, title, content_text,
+    tokenize='unicode61'         -- CJK-aware; trigram reserved for web cache
+);
+```
+Webキャッシュ(`pages`)とはライフサイクル・責務が異なるため別テーブルとする。
+
 ### ADR-0009: Agent Fairness Model
 プロジェクト単位の検索プロファイル + タスク単位の予算トークン。
 公平なキューイングはMoka L2キャッシュ + singleflight で実現。

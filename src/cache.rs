@@ -62,6 +62,10 @@ pub struct CachedPage {
     /// (`no-cache` / `must-revalidate` / `proxy-revalidate`): such rows
     /// are NEVER eligible for stale-if-error serving (ADR-0014).
     pub must_revalidate: bool,
+    /// Blake3 hash of the raw fetched content (hex-encoded). Used for
+    /// deduplication and provenance tracking; exposed via SearchResult.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_hash_hex: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -158,6 +162,7 @@ type PageRow = (
     String,
     Option<String>,
     i64,
+    Vec<u8>,
 );
 
 /// Fingerprint of the fetch security posture. Pages stamped with a
@@ -407,8 +412,14 @@ impl SearchCache {
             policy_fp,
             vary,
             must_revalidate,
+            raw_hash,
         ) = row;
         let text = String::from_utf8(zstd_decompress(&blob).ok()?).ok()?;
+        let raw_hash_hex = if raw_hash.is_empty() {
+            None
+        } else {
+            Some(hex::encode(&raw_hash))
+        };
         Some(std::sync::Arc::new(CachedPage {
             url,
             canonical: canonical.to_string(),
@@ -422,6 +433,7 @@ impl SearchCache {
             policy_fp,
             vary,
             must_revalidate: must_revalidate != 0,
+            raw_hash_hex,
         }))
     }
 
@@ -433,9 +445,9 @@ impl SearchCache {
         let row = {
             let conn = self.db.lock().ok()?;
             let sql = if only_fresh {
-                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate FROM pages WHERE canonical=?1 AND expires_at>?2"
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate,raw_hash FROM pages WHERE canonical=?1 AND expires_at>?2"
             } else {
-                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate FROM pages WHERE canonical=?1"
+                "SELECT url,title,text_zstd,fetched_at,expires_at,etag,last_modified,provider,policy_fp,vary,must_revalidate,raw_hash FROM pages WHERE canonical=?1"
             };
             let get = |r: &rusqlite::Row| -> rusqlite::Result<PageRow> {
                 Ok((
@@ -451,6 +463,7 @@ impl SearchCache {
                     r.get::<_, Option<String>>(8)?.unwrap_or_default(),
                     r.get(9)?,
                     r.get::<_, i64>(10).unwrap_or(0),
+                    r.get::<_, Vec<u8>>(11).unwrap_or_default(),
                 ))
             };
             if only_fresh {
@@ -579,6 +592,33 @@ impl SearchCache {
                 params![requested, final_c, now_secs()],
             );
         }
+    }
+
+    /// Query the Blake3 content hash of a cached page by canonical URL.
+    /// Returns the lowercase hex-encoded hash, or None if no fresh page exists.
+    pub fn get_content_hash(&self, canonical: &str) -> Option<String> {
+        // Check L1 first to avoid a DB query when the page is memory-resident.
+        if let Some((page, exp)) = self.l1_page.get(canonical) {
+            if exp > now_secs() {
+                // L1 CachedPage doesn't carry raw_hash; fall through to DB
+                // only if we actually need the hash. But we can avoid the DB
+                // round-trip for pages that aren't cached at all.
+                let _ = page; // used only for existence check above
+            }
+        }
+        let conn = self.db.lock().ok()?;
+        let hash_bytes: Vec<u8> = conn
+            .query_row(
+                "SELECT raw_hash FROM pages WHERE canonical=?1 AND expires_at>?2",
+                params![canonical, now_secs()],
+                |r| r.get(0),
+            )
+            .ok()?;
+        Some(
+            blake3::Hash::from_bytes(hash_bytes.try_into().ok()?)
+                .to_hex()
+                .to_string(),
+        )
     }
 
     /// Drop only the L1 entry (benchmark cold-path measurement).
@@ -890,6 +930,10 @@ impl SearchCache {
                     policy_fp: policy_fp.to_string(),
                     vary: vary.map(|s| s.to_string()),
                     must_revalidate,
+                    // L1 must carry the same provenance hash as the DB row:
+                    // recompute from the raw bytes so a fresh put → get hit
+                    // exposes raw_hash_hex identically to an L2 read.
+                    raw_hash_hex: Some(hex::encode(blake3::hash(raw).as_bytes())),
                 }),
                 now + ttl_secs,
             ),
@@ -1293,5 +1337,62 @@ mod tests {
     #[test]
     fn hash_key_no_delimiter_collision() {
         assert_ne!(hash_key(&["ab", "c"]), hash_key(&["a", "bc"]));
+    }
+
+    #[test]
+    fn content_hash_provenance_exposed_on_cached_page() {
+        // P0 provenance: Blake3 hex hash must survive put → get round-trip.
+        let c = SearchCache::open_in_memory().unwrap();
+        let url = "https://example.com/prov";
+        let canon = crate::urlutil::canonicalize(url);
+        let raw = b"provenance-test-body";
+        let expected = hex::encode(blake3::hash(raw).as_bytes());
+        c.put_page(url, &canon, "Prov", "body text", raw, 3600);
+        let page = c.get_page(&canon).expect("page must exist");
+        assert_eq!(
+            page.raw_hash_hex.as_deref(),
+            Some(expected.as_str()),
+            "raw_hash_hex must be hex-encoded Blake3 of raw bytes"
+        );
+        // L2 path (invalidate L1 to force DB read) must also carry it.
+        c.invalidate_page_l1(&canon);
+        let page_l2 = c.get_page(&canon).expect("page must exist via L2");
+        assert_eq!(page_l2.raw_hash_hex.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn raw_hash_hex_none_when_raw_hash_empty() {
+        // Defensive contract: if raw_hash is empty (e.g., legacy row or
+        // corrupted DB), raw_hash_hex must resolve to None rather than
+        // panicking or producing a bogus value.
+        let c = SearchCache::open_in_memory().unwrap();
+        let url = "https://example.com/legacy";
+        let canon = crate::urlutil::canonicalize(url);
+        let raw = b"legacy-body";
+        c.put_page(url, &canon, "Legacy", "body text", raw, 3600);
+        // Simulate a row with empty raw_hash by calling row_to_page
+        // directly with Vec::new() in the raw_hash position.
+        let blob = zstd_compress(b"body text").unwrap();
+        let synthetic_row: PageRow = (
+            url.to_string(),
+            "Legacy".to_string(),
+            blob,
+            1000,
+            4600,
+            None,
+            None,
+            "web_fetch".to_string(),
+            String::new(),
+            None,
+            0,
+            Vec::new(), // raw_hash absent
+        );
+        let page = c
+            .row_to_page(&canon, synthetic_row)
+            .expect("row_to_page must succeed");
+        assert_eq!(
+            page.raw_hash_hex, None,
+            "raw_hash_hex must be None when raw_hash is empty"
+        );
     }
 }

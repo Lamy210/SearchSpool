@@ -7,6 +7,7 @@ pub mod daemon;
 pub mod engine;
 pub mod extract;
 pub mod fetch;
+pub mod local_docs;
 pub mod mcp;
 pub mod metrics;
 pub mod model;

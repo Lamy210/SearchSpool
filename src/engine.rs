@@ -550,12 +550,19 @@ impl Engine {
                         terms.iter().any(|t| low.contains(t))
                     })
                     .unwrap_or_else(|| page.text.lines().next().unwrap_or(""));
-                out.push(SearchResult::new(
+                let mut r = SearchResult::new(
                     page.url.clone(),
                     page.title.clone(),
                     snippet.chars().take(240).collect::<String>(),
                     "local-cache",
-                ));
+                );
+                // Provenance: local-cache hits carry the Blake3 hash of
+                // the stored raw bytes; live web-backend hits have no
+                // fetched body and therefore leave this field absent.
+                if let Some(h) = &page.raw_hash_hex {
+                    r.content_hash = Some(h.clone());
+                }
+                out.push(r);
             }
         }
         out
@@ -1412,8 +1419,15 @@ impl Engine {
         if lists.is_empty() {
             return Err(first_err.unwrap_or_else(|| "search failed".into()));
         }
-        let ranked =
+        let mut ranked =
             rank::rank_results_for_query_version(&lists, category, query, eff_version.as_deref());
+        // Provenance enrichment (P0): attach content_hash from page cache.
+        for r in &mut ranked {
+            if r.content_hash.is_none() {
+                let canonical = crate::urlutil::canonicalize(&r.url);
+                r.content_hash = self.cache.get_content_hash(&canonical);
+            }
+        }
         // Cache the fused entry ONLY when complete and undegraded
         // (review H1): partial or fallback-served fusions must never be
         // promoted to fresh cache entries under the original key.
@@ -1611,8 +1625,20 @@ impl Engine {
                         map.insert(key_for_leader.clone(), trace.clone());
                     }
                 }
-                let ranked =
+                let mut ranked =
                     rank::rank_results_for_query_version(&lists, category, &q, doc_version);
+                // Provenance enrichment (P0): attach content_hash from page
+                // cache for results whose URLs have been fetched before.
+                // Runs inside the leader so hashes are cached with results.
+                {
+                    let cache_ref = &this.cache;
+                    for r in &mut ranked {
+                        if r.content_hash.is_none() {
+                            let canonical = crate::urlutil::canonicalize(&r.url);
+                            r.content_hash = cache_ref.get_content_hash(&canonical);
+                        }
+                    }
+                }
                 // DB write off the async reactor (review MEDIUM-8): JSON+
                 // zstd+SQLite run in spawn_blocking, awaited to completion
                 // so the flight entry releases only after the write lands.

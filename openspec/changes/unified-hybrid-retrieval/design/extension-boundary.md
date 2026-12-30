@@ -29,3 +29,6 @@ Core契約の正本を [extension-host-contract](../../extension-host-contract/p
 
 ## 拡張ポイントの追加考慮
 後続独立 Change の [SPI/パターン](../../extension-host-contract/extension-spi.md) と [合成・限界](../../extension-host-contract/composition-and-limits.md) を参照。Coreの内部 trait/型と公開 SPI は区別、既存約束の変換点でのみ接続する。新しい capability は版付きで追加し、権限/予算/根拠 gate を置換不可とする。workspace 非依存の [専門検索入口候補](../../extension-host-contract/profile-search-option.md) は別 Change に委譲する。この追加設計は本 Change の R01–R18 や 33タスクを変更しない。
+
+## 運用と開発の追加考慮 (2026-12-31)
+後続 Host 契約で [共有状態・予算/失効](../../extension-host-contract/shared-state-and-coordination.md)、[設定/移行](../../extension-host-contract/configuration-and-migration.md)、[根拠の保持/失効](../../extension-host-contract/evidence-lifecycle-and-quality.md)、[SDK/配布](../../extension-host-contract/sdk-and-release-contract.md) を独立設計。本 Change の R06/R07/R10–R12 等を再利用し、索引/認可の正本を二重にしない。既存 R01–R18 の実装・リリースを公開 SDK、multi-instance 拡張、追加 worker に依存させない。

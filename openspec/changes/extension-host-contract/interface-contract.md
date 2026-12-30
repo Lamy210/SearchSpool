@@ -61,3 +61,6 @@ P0入力schemaと期待値を正本fixtureへ。same digest/cross-version/duplic
 
 ## 7. 追加 SPI の扱い
 [extension-spi.md](extension-spi.md) の論理型/point catalog は次版の設計案で、0.1.0 の author schema/IPC に field や enum を追加するものではない。Host API、SPI、MCP を別版に管理し、新 point ごとに schema digest・capability・merge/bounds・適合試験を承認する。[合成規則](composition-and-limits.md) を次版の入力とする。[P0b](profile-search-option.md) は別 Change の tool 候補のみ。
+
+## 8. 追加の運用 IF
+[共有状態](shared-state-and-coordination.md) の HostState、InstanceLease、Reservation、Revocation および [設定](configuration-and-migration.md) の ConfigDiff/ResolvedConfig/MigrationPlan は Core-only 内部論理型。author schema 0.1.0/公式 IPC wire とは区別する。[根拠](evidence-lifecycle-and-quality.md) と [SDK/diagnostics](sdk-and-release-contract.md) の次版候補は個別 IDL・仕様承認まで利用不可。現行 P0a で config_schema_ref/任意 config/worker は未対応。

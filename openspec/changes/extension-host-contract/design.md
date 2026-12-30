@@ -58,3 +58,10 @@ P0 mandatory API費用 ¥0、既存ホスト内で追加VPS不要という設計
 - [合成と制限](composition-and-limits.md): 型/版/依存解決、競合時処理、共有 reservation、定量上限候補、障害/監視/評価。
 - [専門検索入口候補](profile-search-option.md): P0a の既存 MCP 公開条件を維持。公開資料に限定した workspace 非依存 P0b の固定 tool は独立 Change 審査とし、default/Web-only の従来 surface を維持する。
 外部 telemetry 送信は行わず既存の opt-in/ローカル監視方針に従う。追加機能を P0 のリリース必須条件にしない。
+
+## 9. 運用・開発者体験・根拠
+- [共有状態と協調](shared-state-and-coordination.md): 同一ホストの transactional store 候補、予約/精算/失効/整合、crash/backup/clock failure、予算と既存 Web の接続審査。
+- [設定と移行](configuration-and-migration.md): author data と operator/internal の分離、field 別 merge/default、generation CAS、digest、reapproval/rollback。
+- [根拠ライフサイクル](evidence-lifecycle-and-quality.md): source permission/revision、transform provenance、tombstone と cleanup、評価・防御提案。既存 R06/R07/索引を再利用。
+- [SDK/配布](sdk-and-release-contract.md): schema/fixture/diagnostics、synthetic simulation、support matrix、第三者 release と trust、optional thin wrapper。既存 default deps 追加0、mandatory API ¥0（設計目標）と採用前の PoC/分離した gate。
+全レコード/CLI 名称/採用候補は設計案。既存 0.1.0 author schema/digest と公開 MCP には追加しない。

@@ -163,3 +163,79 @@ Core は（SHALL）追加 SPI point と合成契約の互換性・正負 fixture
 #### Scenario: point 評価未達
 - **WHEN** 追加 point の安全性/互換性/評価が不成立である
 - **THEN** 当該 point を提供せず P0a/元の unified-retrieval を利用可能に保つ。
+
+### Requirement: HC-23 同一ホスト協調状態
+Core は（SHALL）拡張有効インスタンス間で共有する state/generation、grant/失効、実効予算の正本を決め、独立プロセスごとの上限重複を禁止する。既存 Web budget との接続又は安全な分割が検証できない場合は該当拡張を無効化する。
+#### Scenario: 並行インスタンス
+- **WHEN** 二つの Core process が同じ共有 budget を予約する
+- **THEN** 全対象 bucket の合計予約/実績が上限を超えず、失敗側は明示診断を返す。
+
+#### Scenario: 状態正本の破損
+- **WHEN** store が破損又は schema/lease protocol 非互換である
+- **THEN** 新しい独立 store で権限/予算を復活させず該当拡張を停止する。
+
+### Requirement: HC-24 予約・精算・失効の一貫性
+Core は（SHALL）operation ID/lease/epoch に基づく原子的 reservation と精算、dispatch/公開決定前の最新認可確認を強制し、crash/通信不明時に予算を不正に返却しない。
+#### Scenario: 通信後の crash
+- **WHEN** dispatch の発生有無を確定できない process が終了する
+- **THEN** 予約を保守的に精算又は留保し、未確認の外部操作を自動再試行しない。
+
+#### Scenario: 別インスタンスによる失効
+- **WHEN** operator が grant を失効し共有 epoch を commit した後に別 Core が新規 dispatch 又は公開を決定する
+- **THEN** その決定を拒否し旧結果を新たに公開しない。既に送信済み bytes を撤回可能と主張しない。
+
+### Requirement: HC-25 設定の型・優先順位
+Core は（SHALL）author 0.1.0 schema と operator/internal/次版設定を分離し、field 別の default/merge/単位/権限交差・resolved config を明示し、任意 override を拒否する。
+#### Scenario: 既定値と無効設定
+- **WHEN** nullable でない設定に null、互換 schema 外の field、又は未知必須値がある
+- **THEN** 権限や無制限値に変換せず拒否し、missing default は承認済み規則でのみ解決する。
+
+#### Scenario: 設定競合と digest
+- **WHEN** 同値設定を異なる列挙順で解決する（順序意味のある field は同一順）
+- **THEN** 承認された正規化方式で同じ config/plan digest と effective values を生成する。旧 artifact digest は変更しない。
+
+### Requirement: HC-26 更新・移行・復元の保護
+Core は（SHALL）dry-run+expected generation による atomic apply、権限/予算差分と再承認、store/schema migration の保護、現在の失効情報を維持した rollback/restore を提供する。
+#### Scenario: 古い dry-run 又は backup
+- **WHEN** dry-run 後に generation が変わる、又は backup の revocation watermark/使用済み予算が現行と照合不能である
+- **THEN** stale apply/自動復元有効化を拒否し operator の再検証を要求する。
+
+#### Scenario: migration の失敗
+- **WHEN** 非互換な migration 又は disk full が発生する
+- **THEN** 未完成状態を公開せず安全な停止または失効していない旧 snapshot を再検証する。
+
+### Requirement: HC-27 根拠の派生と保持
+Core は（SHALL）情報源の取得/保持/開示許可と freshness を区別し、根拠と変換の親 ref/版/出典/設定/制約を追跡し、派生データの開示範囲を許可の交差に限定する。
+#### Scenario: 派生元の失効
+- **WHEN** 派生データの必要な親根拠が失効する
+- **THEN** 派生/cache/index/ref を論理遮断し承認済み独立出典で再評価するまで公開しない。
+
+#### Scenario: 鮮度と取得不可
+- **WHEN** 根拠が stale だが閲覧許可は有効である、又は source 許諾が失効する
+- **THEN** 前者は許可条件付き表示、後者は表示拒否として区別し別経路へ自動変更しない。
+
+### Requirement: HC-28 削除・監視・復旧
+Core は（SHALL）tombstone による即時論理遮断と冪等 cleanup を分離し、logical/physical/backup の削除状況、障害/予算/復旧の redacted diagnostics と安全なバックアップ検証を提供する。
+#### Scenario: cleanup の中断
+- **WHEN** index cleanup が途中で失敗する
+- **THEN** 残存 bytes の開示を禁止し pending/blocked を提示、物理削除完了を偽らない。
+
+### Requirement: HC-29 SDK・契約成果物と適合性
+Core は（SHALL）固定 version/digest の language-neutral public contract・fixture・support matrix/診断を正本として提供し、第三者と公式を同一の独立判定で評価する。任意 SDK wrapper/追加 point は P0a の必須依存にしない。
+#### Scenario: wrapper/fixture 版不一致
+- **WHEN** 作者の wrapper 又は test report が現行の承認済み版/digest と不一致である
+- **THEN** 互換性合格と認めず、対応版又は独立再試験を要求する。
+
+#### Scenario: simulation のみ合格
+- **WHEN** shape/synthetic simulation にだけ合格する
+- **THEN** 実際の通信/isolated worker/trust/permission/quality は未検証と区別する。
+
+### Requirement: HC-30 段階別配布・評価・診断
+Core は（SHALL）package identity/署名/固定 artifact、互換性と独立品質評価を確認し、手動配布と将来の自動更新・実行型 SDK の採用ゲートを分離する。公開診断は秘密を含めず既存 tool/schema の互換性を維持する。
+#### Scenario: 未確認の配布成果物
+- **WHEN** 署名/許諾/失効/互換条件を満たさない、又は worker の provenance/隔離評価未達である
+- **THEN** 対象を有効化/推薦せず P0a の独立利用を維持する。
+
+#### Scenario: 機密診断
+- **WHEN** 障害報告に raw query、secret、無認可 ref が含まれ得る
+- **THEN** allowlist の redacted fields と安全な remediation のみ返し、外部 telemetry を既定有効にしない。

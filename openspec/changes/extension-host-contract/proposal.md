@@ -23,3 +23,6 @@
 
 ## 拡張性の追加設計
 [拡張ポイント/SPI](extension-spi.md)、[合成と制限](composition-and-limits.md) に Core の拡張可能な Port、論理型、非置換の policy gate、決定的 pipeline、共有予算を定義する。既存 0.1.0 schema/digest は固定。新しい point/型/worker は個別審査。workspace を要しない [P0b 固定入口候補](profile-search-option.md) は新 Change 承認の検討事項のみであり P0a の条件ではない。本 PR では公開 IF・実装・依存を変更しない。
+
+## 運用・開発・データ契約の詳細化
+[共有状態・複数インスタンス](shared-state-and-coordination.md)、[設定管理と移行](configuration-and-migration.md)、[根拠ライフサイクル・評価](evidence-lifecycle-and-quality.md)、[SDK・適合性・配布](sdk-and-release-contract.md) を追加する。P0a は同一ホスト/OS利用者内の共有予算と失効、operator-only 設定、既存索引正本、language-neutral schema/fixture + 手動配布を最小条件とする。新 worker/SDK wrapper/市場・remote/P0b は個別承認、既存 0.1.0 と R01–R18、Tor ADR、既定ビルドの挙動は変えない。

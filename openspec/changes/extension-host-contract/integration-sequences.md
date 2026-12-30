@@ -52,3 +52,6 @@ P0の制約: local-search featureおよびworkspaceなど、R18の統合search�
 - [MCP 2025-11-25 tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) / [2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog): revision間でcapability/session挙動が変化。現行rmcp実装を基準に変更なし、クライアント互換は別PoC。拡張解決はMCPセッションに依存しない。
 - [VS Code manifest](https://code.visualstudio.com/api/references/extension-manifest): publisher/id/version/engine互換の参考に留める。外部コードの権限モデルは採用しない。
 検索戦略: JSON Schema required/additionalProperties、format assertion、SemVer互換、MCP tools list、JSON-RPC notification、拡張manifestを公式サイトで照合（英語クエリ6件、日本語SemVer含む）。Coverage: schema/版/IPC/MCP/manifest領域、Recall: 代表規格の確認に限定、Precision: 公式と実コードで裏付け、Feasibility: schema構造試験以外は未検証。
+
+## 追加: 状態を跨ぐ操作
+[共有状態](shared-state-and-coordination.md) と [設定・移行](configuration-and-migration.md) を operator の dry-run/commit/複数 instance の契約とする。各 Core の最新 epoch/grant/lease を dispatch/evidence 公開決定前に検査する。既存 code の DB/CLI/予算接点の設計 PoC が必要、実動作は未検証。

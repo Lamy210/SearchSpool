@@ -58,3 +58,6 @@ flowchart LR
 - permutation/duplicate/cycle/unknown type/mandatory optional 不成立/版不一致の synthetic fixture、同じ input/lock で同じ resolved plan digest。
 - fan-out/30 client/queue saturation・24h soak、取消後 stale output、quota 回収、disk full/rollback、断線、worker 欠落、malformed output、cross-profile/ref leak を測る。
 - 既存 default deps/4 Web tool schema 差分0、無許可 I/O・漏洩0、既存品質≥95% を維持。p95/CPU/RSS/disk/追加費用は既存 AGENTS baseline と stage 無し/ありを同じ環境で比較し承認。既存 R12 golden set + 独立公開 synthetic の quality、nDCG@10、evidence correctness、citations、partial 率を ablation。P1 未達の stage を除いて P0 を利用できる。SLO/上限仮値は実測で変わり得る。
+
+## 5. 複数 Core process の実効予算
+[共有状態・協調契約](shared-state-and-coordination.md) の transactional reservation/revocation watermark を共有する。プロセスローカルのカウンターだけを合算上限の保証と見なさない。通信の発生が不明な予約は保守的に精算、lease timeout のみで concurrency を解放しない。既存 Web 側の budget 接続/分割が成立しない場合は該当拡張を無効化。

@@ -21,3 +21,6 @@ Coreの契約維持、trust root、失効とindex/ref遮断、テスト・移行
 
 ## Proposed refinement (追加提案)
 [公開 SPI と拡張ポイント](../../openspec/changes/extension-host-contract/extension-spi.md)、[制約付き合成/予算](../../openspec/changes/extension-host-contract/composition-and-limits.md) により、既存 Core Port と公開 wire 契約を分離し、operator の型付き composition と Host policy gate を固定する。0.1.0 fixed schema を上書きしない。workspace 非依存の専門検索入口は [P0b 候補](../../openspec/changes/extension-host-contract/profile-search-option.md) として独立審査、default/Web-only の surface と R01–R18 は維持する。
+
+## Proposed refinement (2026-12-31)
+[共有状態](../../openspec/changes/extension-host-contract/shared-state-and-coordination.md) では同一ホストの local transactional store (既存 SQLite 再利用候補) を優先し、multi-process の budget/grant/revocation に正本と generation fence を設ける。実際の安全性・性能・既存 budget 接続が成立しない場合は該当 multi-instance 拡張を無効とし、coordinator に変更するなら別 ADR。default daemon/remote/別 DB 正本追加を要求しない。また [設定移行](../../openspec/changes/extension-host-contract/configuration-and-migration.md)、[根拠ライフサイクル](../../openspec/changes/extension-host-contract/evidence-lifecycle-and-quality.md)、[SDK/供給網](../../openspec/changes/extension-host-contract/sdk-and-release-contract.md) の内部契約を分離。0.1.0 author schema は固定、全候補が未実装。

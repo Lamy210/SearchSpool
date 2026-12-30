@@ -111,3 +111,55 @@ Coreは（SHALL）operatorが利用可能なprofile plan/拒否理由/有効版�
 #### Scenario: 全source停止
 - **WHEN** 選択profileの全sourceが不許可又は利用不可になる
 - **THEN** unavailableを通知し正常0件と区別する。
+
+### Requirement: HC-17 型付き拡張ポイント
+Core は（SHALL）Host 所有の版付き point registry と公開 SPI を内部 API/ABI/MCP から分離し、承認済み型・段階・capability・cardinality・合成法・限界のみを露出する。固定 policy gate の置換を許してはならない。
+#### Scenario: 任意拡張点
+- **WHEN** 作者が未登録 point または Host gate の置換を宣言する
+- **THEN** 新しい point を自動登録せず拒否し通信や実行を行わない。
+
+#### Scenario: 旧版契約維持
+- **WHEN** 新 SPI 候補が設計又は承認される
+- **THEN** 0.1.0 schema/fixture digest を上書きせず旧版を独立判定し、未対応必須 point を拒否する。
+
+### Requirement: HC-18 決定的な合成
+Core は（SHALL）operator の明示 plan を型、版、固定 lock、必須/任意、edge、cardinality、上限で検証し、同一入力から決定的 ResolvedPlan を生成する。これは追加 SPI 実装時の要求であり P0a author data を変えない。
+#### Scenario: 無効な合成
+- **WHEN** cycle、型不整合、単一 slot 競合、必須 point 欠落のいずれかがある
+- **THEN** activate を拒否し旧有効 snapshot を保持する。
+
+#### Scenario: 順序再現
+- **WHEN** 等価な plan を異なる順序で列挙し明示順が等しい
+- **THEN** 同じ normalized plan digest と合成順を解決する。
+
+### Requirement: HC-19 共有資源制限
+Core は（SHALL）request/profile/source/host の実効権限・limit を交差し、共有 budget reservation と deadline/cancel で全枝を制御する。worker 自己申告で実績を上書きしない。
+#### Scenario: 複数拡張の予算超過
+- **WHEN** 並列 stage が残予算総量を超える処理を要求する
+- **THEN** 上限を越える枝を開始せず、取消や障害で reservation を回収する。
+
+#### Scenario: 任意 stage 停止
+- **WHEN** optional stage が timeout または crash する
+- **THEN** 対象を停止して許可済み独立枝のみ partial と理由付きで返し、必須 stage の失敗と区別する。
+
+### Requirement: HC-20 提案と正本の分離
+Core は（SHALL）拡張が返す metadata、query/rank/filter/format hint を未信頼提案として再検証し、権限、正本 Evidence、出典、必須 filter を変更させない。新 hint 種別の実装は point 個別レビューを条件とする。
+#### Scenario: 正本上書き
+- **WHEN** stage が別 request ref、出典の上書き、範囲外スコア又は許可外 source を提案する
+- **THEN** その提案を破棄し、Core 正本と許可集合を維持する。
+
+### Requirement: HC-21 独立した入口の審査
+Core は（SHALL）workspace 非依存の profile 専用入口を実装する場合に独立 Change、明示 feature/instance opt-in、固定 Host tool schema と公開 source 限定認可を要求する。P0a、HC-16、R18 の現行公開規則は変えない。
+#### Scenario: P0b 未承認又は無効
+- **WHEN** P0b が未承認又は feature が無効、又は従来 Web-only build である
+- **THEN** 新 tool を公開せず HC-16 および既存 tools/list/schema を維持する。
+
+#### Scenario: P0b 承認後の範囲外要求
+- **WHEN** 将来の承認済み P0b instance に allowlist 外 profile 又は workspace/任意 URL/権限拡大入力を送る
+- **THEN** 拒否して未承認経路や既存検索へ黙って fallback しない。
+
+### Requirement: HC-22 段階別の評価と無効化
+Core は（SHALL）追加 SPI point と合成契約の互換性・正負 fixture・性能/品質/権限評価を独立した採用ゲートにし、新 point を既定無効として提供する。
+#### Scenario: point 評価未達
+- **WHEN** 追加 point の安全性/互換性/評価が不成立である
+- **THEN** 当該 point を提供せず P0a/元の unified-retrieval を利用可能に保つ。

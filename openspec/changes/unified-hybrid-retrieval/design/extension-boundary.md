@@ -26,3 +26,6 @@
 
 ## 詳細化（後続の独立OpenSpec）
 Core契約の正本を [extension-host-contract](../../extension-host-contract/proposal.md) に分離した。HC-01–HC-12、[IF](../../extension-host-contract/interface-contract.md)、依存タスクを定義し、Extensions側PR #1のEX契約と対応させる。P0は設定（source/profile/approved adapter）のみ、P1の外部workerは独立ゲート。第三者独立配布、operator CLI、grant/digest、版管理・署名・失効・復旧、MCP公開範囲を追加検討する。R01–R18の既存計画やリリースをこの後続Changeに依存させない。
+
+## 拡張ポイントの追加考慮
+後続独立 Change の [SPI/パターン](../../extension-host-contract/extension-spi.md) と [合成・限界](../../extension-host-contract/composition-and-limits.md) を参照。Coreの内部 trait/型と公開 SPI は区別、既存約束の変換点でのみ接続する。新しい capability は版付きで追加し、権限/予算/根拠 gate を置換不可とする。workspace 非依存の [専門検索入口候補](../../extension-host-contract/profile-search-option.md) は別 Change に委譲する。この追加設計は本 Change の R01–R18 や 33タスクを変更しない。

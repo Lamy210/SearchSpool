@@ -52,3 +52,9 @@ P0 mandatory API費用 ¥0、既存ホスト内で追加VPS不要という設計
 
 ## 7. 具体的なintegration契約
 [接続・運用契約](integration-sequences.md) は実コードの接点、複数profileの決定的解決、完全な権限交差、cache/SingleFlight/ref隔離と既存MCP公開条件を定義する。[P0 schema草案](contracts/README.md) は構造のみ。schema合格を署名・取得許諾・Core実装の合格と見なさない。
+
+## 8. 拡張性と安全な組合せ
+- [拡張ポイント/SPI](extension-spi.md): Ports & Adapters、Strategy、Registry、型付き constrained DAG、非置換 Policy Gate、Snapshot を選定。既存 0.1.0 と新候補を分離する。
+- [合成と制限](composition-and-limits.md): 型/版/依存解決、競合時処理、共有 reservation、定量上限候補、障害/監視/評価。
+- [専門検索入口候補](profile-search-option.md): P0a の既存 MCP 公開条件を維持。公開資料に限定した workspace 非依存 P0b の固定 tool は独立 Change 審査とし、default/Web-only の従来 surface を維持する。
+外部 telemetry 送信は行わず既存の opt-in/ローカル監視方針に従う。追加機能を P0 のリリース必須条件にしない。

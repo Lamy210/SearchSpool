@@ -18,3 +18,6 @@ Coreへの静的追加は簡単だが第三者独立配布・依存増に不利�
 Coreの契約維持、trust root、失効とindex/ref遮断、テスト・移行支援が保守コストとなる。P0の適合試験、既存回帰、独立レビューに合格できない場合は導入しない。P1未採用でもP0は成立。既存仕様は変更せず、実装承認前の提案に留める。
 
 詳細: [extension-host-contract](../../openspec/changes/extension-host-contract/proposal.md) / [IF](../../openspec/changes/extension-host-contract/interface-contract.md)。
+
+## Proposed refinement (追加提案)
+[公開 SPI と拡張ポイント](../../openspec/changes/extension-host-contract/extension-spi.md)、[制約付き合成/予算](../../openspec/changes/extension-host-contract/composition-and-limits.md) により、既存 Core Port と公開 wire 契約を分離し、operator の型付き composition と Host policy gate を固定する。0.1.0 fixed schema を上書きしない。workspace 非依存の専門検索入口は [P0b 候補](../../openspec/changes/extension-host-contract/profile-search-option.md) として独立審査、default/Web-only の surface と R01–R18 は維持する。

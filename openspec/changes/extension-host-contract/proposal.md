@@ -20,3 +20,6 @@
 
 ## 追加詳細化
 現行CLI/MCP/SearchBackend/cacheの接点と実際の利用を [integration-sequences.md](integration-sequences.md) に規定する。P0の構造用 [draft schema / fixtures](contracts/README.md) を提示し、semantic/trust/operator gateと分離する。独立MCP入口・workerは今回の対象外のまま。
+
+## 拡張性の追加設計
+[拡張ポイント/SPI](extension-spi.md)、[合成と制限](composition-and-limits.md) に Core の拡張可能な Port、論理型、非置換の policy gate、決定的 pipeline、共有予算を定義する。既存 0.1.0 schema/digest は固定。新しい point/型/worker は個別審査。workspace を要しない [P0b 固定入口候補](profile-search-option.md) は新 Change 承認の検討事項のみであり P0a の条件ではない。本 PR では公開 IF・実装・依存を変更しない。

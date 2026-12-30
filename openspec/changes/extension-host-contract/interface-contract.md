@@ -58,3 +58,6 @@ P0入力schemaと期待値を正本fixtureへ。same digest/cross-version/duplic
 
 ## 6. P0 author schema / 具体的な利用契約
 [contracts/README.md](contracts/README.md) に形状とsemantic/trust/operatorゲートを分離した草案、[p0-draft.schema.json](contracts/p0-draft.schema.json) にmanifest/fileIndex/source/profileを追加。P0入力ではworker用fieldsと任意extension namespaceは未対応。Sourceのpermission_statusは作者がunknownのみ提示でき、profile.policy_revisionとlocked extension digestはCore内部ResolvedProfileが導出する（author schemaには含めない）。P0 Core版はexact match、安定版range/新型は独立承認。ここまでの広い型表は概念/後段も含むため、P0のshapeは当該schema、semantic判定は本契約と[接続・運用契約](integration-sequences.md)を正とする。4件のsemantic拒否fixtureは未実行。P0 author schemaは実行可能SDKではない。
+
+## 7. 追加 SPI の扱い
+[extension-spi.md](extension-spi.md) の論理型/point catalog は次版の設計案で、0.1.0 の author schema/IPC に field や enum を追加するものではない。Host API、SPI、MCP を別版に管理し、新 point ごとに schema digest・capability・merge/bounds・適合試験を承認する。[合成規則](composition-and-limits.md) を次版の入力とする。[P0b](profile-search-option.md) は別 Change の tool 候補のみ。

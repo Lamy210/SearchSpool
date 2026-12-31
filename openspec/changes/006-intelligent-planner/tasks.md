@@ -6,4 +6,4 @@
 - [x] Local FTS fallback on total web failure (marked, budgeted, policy-safe); integration test (seeded pages + dead backend)
 - [x] BM25F title weights in `search_pages`; fixture sweep recorded in benchmark.md (keep only if no regression)
 - [x] Golden rerun (per-category, failures counted); requirements/performance docs updated
-- [ ] Independent review round
+- [x] Independent review round

@@ -1,0 +1,517 @@
+{
+  "schema_version": "0.1.0",
+  "description": "Synthetic shape and semantic-gate fixtures only; no valid signature, no runnable artifacts, no external requests.",
+  "cases": [
+    {
+      "id": "positive-manifest",
+      "record": "manifest",
+      "shape_valid": true,
+      "value": {
+        "id": "example.docs-fixture",
+        "version": "0.1.0",
+        "schema_version": "0.1.0",
+        "contract_version": "0.1.0",
+        "core_range": "=0.0.0-fixture",
+        "license": "MIT",
+        "entry_kind": "declarative",
+        "capabilities": [
+          "source.declare",
+          "profile.select",
+          "provider.search"
+        ],
+        "required_grants": [
+          {
+            "capability": "provider.search",
+            "source_id": "example.docs-fixture:docs"
+          }
+        ],
+        "optional_grants": [],
+        "source_policy_ids": [
+          "example.docs-fixture:policy"
+        ],
+        "files_index_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publisher_identity": "fixture-only-unverified",
+        "dependencies": []
+      },
+      "note": "Synthetic, non-installable. No trust or grant."
+    },
+    {
+      "id": "positive-source",
+      "record": "source",
+      "shape_valid": true,
+      "value": {
+        "source_id": "example.docs-fixture:docs",
+        "category": "docs",
+        "canonical_authority": "fixture.invalid",
+        "approved_adapter_id": "fixture-local-docs",
+        "allowed_data_class": "authorized-local",
+        "permission_status": "unknown",
+        "policy_ref": "example.docs-fixture:policy",
+        "license": "MIT",
+        "terms_ref": "fixtures/terms.txt",
+        "retrieval": "text-read",
+        "retention": {
+          "mode": "metadata-only",
+          "max_age_seconds": 3600
+        },
+        "disclosure": "operator-only",
+        "freshness": {
+          "max_age_seconds": 3600
+        },
+        "max_limits": {
+          "max_results": 10,
+          "max_bytes": 10240,
+          "timeout_ms": 2000
+        },
+        "transport_policy": "local-only"
+      },
+      "note": "Synthetic, non-installable. No trust or grant."
+    },
+    {
+      "id": "positive-profile",
+      "record": "profile",
+      "shape_valid": true,
+      "value": {
+        "id": "example.docs-fixture:default",
+        "extension_ids": [
+          "example.docs-fixture"
+        ],
+        "source_ids": [
+          "example.docs-fixture:docs"
+        ],
+        "ranking_preset_id": "core-default",
+        "budget_class": "small",
+        "language": "ja",
+        "filters": {
+          "freshness_days": 1,
+          "max_results": 10
+        }
+      },
+      "note": "Synthetic, non-installable. No trust or grant."
+    },
+    {
+      "id": "positive-fileIndex",
+      "record": "fileIndex",
+      "shape_valid": true,
+      "value": {
+        "files": [
+          {
+            "path": "profiles/default.json",
+            "size_bytes": 0,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        ]
+      },
+      "note": "Synthetic, non-installable. No trust or grant."
+    },
+    {
+      "id": "unknown-capability",
+      "record": "manifest",
+      "shape_valid": false,
+      "value": {
+        "id": "example.docs-fixture",
+        "version": "0.1.0",
+        "schema_version": "0.1.0",
+        "contract_version": "0.1.0",
+        "core_range": "=0.0.0-fixture",
+        "license": "MIT",
+        "entry_kind": "declarative",
+        "capabilities": [
+          "shell.exec"
+        ],
+        "required_grants": [
+          {
+            "capability": "provider.search",
+            "source_id": "example.docs-fixture:docs"
+          }
+        ],
+        "optional_grants": [],
+        "source_policy_ids": [
+          "example.docs-fixture:policy"
+        ],
+        "files_index_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publisher_identity": "fixture-only-unverified",
+        "dependencies": []
+      }
+    },
+    {
+      "id": "unapproved-contract",
+      "record": "manifest",
+      "shape_valid": false,
+      "value": {
+        "id": "example.docs-fixture",
+        "version": "0.1.0",
+        "schema_version": "0.1.0",
+        "contract_version": "1.0.0",
+        "core_range": "=0.0.0-fixture",
+        "license": "MIT",
+        "entry_kind": "declarative",
+        "capabilities": [
+          "source.declare",
+          "profile.select",
+          "provider.search"
+        ],
+        "required_grants": [
+          {
+            "capability": "provider.search",
+            "source_id": "example.docs-fixture:docs"
+          }
+        ],
+        "optional_grants": [],
+        "source_policy_ids": [
+          "example.docs-fixture:policy"
+        ],
+        "files_index_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publisher_identity": "fixture-only-unverified",
+        "dependencies": []
+      }
+    },
+    {
+      "id": "worker-in-P0",
+      "record": "manifest",
+      "shape_valid": false,
+      "value": {
+        "id": "example.docs-fixture",
+        "version": "0.1.0",
+        "schema_version": "0.1.0",
+        "contract_version": "0.1.0",
+        "core_range": "=0.0.0-fixture",
+        "license": "MIT",
+        "entry_kind": "worker",
+        "capabilities": [
+          "source.declare",
+          "profile.select",
+          "provider.search"
+        ],
+        "required_grants": [
+          {
+            "capability": "provider.search",
+            "source_id": "example.docs-fixture:docs"
+          }
+        ],
+        "optional_grants": [],
+        "source_policy_ids": [
+          "example.docs-fixture:policy"
+        ],
+        "files_index_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publisher_identity": "fixture-only-unverified",
+        "dependencies": []
+      }
+    },
+    {
+      "id": "dependency-in-P0",
+      "record": "manifest",
+      "shape_valid": false,
+      "value": {
+        "id": "example.docs-fixture",
+        "version": "0.1.0",
+        "schema_version": "0.1.0",
+        "contract_version": "0.1.0",
+        "core_range": "=0.0.0-fixture",
+        "license": "MIT",
+        "entry_kind": "declarative",
+        "capabilities": [
+          "source.declare",
+          "profile.select",
+          "provider.search"
+        ],
+        "required_grants": [
+          {
+            "capability": "provider.search",
+            "source_id": "example.docs-fixture:docs"
+          }
+        ],
+        "optional_grants": [],
+        "source_policy_ids": [
+          "example.docs-fixture:policy"
+        ],
+        "files_index_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publisher_identity": "fixture-only-unverified",
+        "dependencies": [
+          "example.other"
+        ]
+      }
+    },
+    {
+      "id": "unknown-field",
+      "record": "manifest",
+      "shape_valid": false,
+      "value": {
+        "id": "example.docs-fixture",
+        "version": "0.1.0",
+        "schema_version": "0.1.0",
+        "contract_version": "0.1.0",
+        "core_range": "=0.0.0-fixture",
+        "license": "MIT",
+        "entry_kind": "declarative",
+        "capabilities": [
+          "source.declare",
+          "profile.select",
+          "provider.search"
+        ],
+        "required_grants": [
+          {
+            "capability": "provider.search",
+            "source_id": "example.docs-fixture:docs"
+          }
+        ],
+        "optional_grants": [],
+        "source_policy_ids": [
+          "example.docs-fixture:policy"
+        ],
+        "files_index_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publisher_identity": "fixture-only-unverified",
+        "dependencies": [],
+        "script": "fixture-only"
+      }
+    },
+    {
+      "id": "self-authorization",
+      "record": "source",
+      "shape_valid": false,
+      "value": {
+        "source_id": "example.docs-fixture:docs",
+        "category": "docs",
+        "canonical_authority": "fixture.invalid",
+        "approved_adapter_id": "fixture-local-docs",
+        "allowed_data_class": "authorized-local",
+        "permission_status": "approved",
+        "policy_ref": "example.docs-fixture:policy",
+        "license": "MIT",
+        "terms_ref": "fixtures/terms.txt",
+        "retrieval": "text-read",
+        "retention": {
+          "mode": "metadata-only",
+          "max_age_seconds": 3600
+        },
+        "disclosure": "operator-only",
+        "freshness": {
+          "max_age_seconds": 3600
+        },
+        "max_limits": {
+          "max_results": 10,
+          "max_bytes": 10240,
+          "timeout_ms": 2000
+        },
+        "transport_policy": "local-only"
+      }
+    },
+    {
+      "id": "unsupported-transport",
+      "record": "source",
+      "shape_valid": false,
+      "value": {
+        "source_id": "example.docs-fixture:docs",
+        "category": "docs",
+        "canonical_authority": "fixture.invalid",
+        "approved_adapter_id": "fixture-local-docs",
+        "allowed_data_class": "authorized-local",
+        "permission_status": "unknown",
+        "policy_ref": "example.docs-fixture:policy",
+        "license": "MIT",
+        "terms_ref": "fixtures/terms.txt",
+        "retrieval": "text-read",
+        "retention": {
+          "mode": "metadata-only",
+          "max_age_seconds": 3600
+        },
+        "disclosure": "operator-only",
+        "freshness": {
+          "max_age_seconds": 3600
+        },
+        "max_limits": {
+          "max_results": 10,
+          "max_bytes": 10240,
+          "timeout_ms": 2000
+        },
+        "transport_policy": "unregistered"
+      }
+    },
+    {
+      "id": "oversized-source",
+      "record": "source",
+      "shape_valid": false,
+      "value": {
+        "source_id": "example.docs-fixture:docs",
+        "category": "docs",
+        "canonical_authority": "fixture.invalid",
+        "approved_adapter_id": "fixture-local-docs",
+        "allowed_data_class": "authorized-local",
+        "permission_status": "unknown",
+        "policy_ref": "example.docs-fixture:policy",
+        "license": "MIT",
+        "terms_ref": "fixtures/terms.txt",
+        "retrieval": "text-read",
+        "retention": {
+          "mode": "metadata-only",
+          "max_age_seconds": 3600
+        },
+        "disclosure": "operator-only",
+        "freshness": {
+          "max_age_seconds": 3600
+        },
+        "max_limits": {
+          "max_results": 10,
+          "max_bytes": 1048577,
+          "timeout_ms": 2000
+        },
+        "transport_policy": "local-only"
+      }
+    },
+    {
+      "id": "empty-profile",
+      "record": "profile",
+      "shape_valid": false,
+      "value": {
+        "id": "example.docs-fixture:default",
+        "extension_ids": [
+          "example.docs-fixture"
+        ],
+        "source_ids": [],
+        "ranking_preset_id": "core-default",
+        "budget_class": "small",
+        "language": "ja",
+        "filters": {
+          "freshness_days": 1,
+          "max_results": 10
+        }
+      }
+    },
+    {
+      "id": "profile-grant-injection",
+      "record": "profile",
+      "shape_valid": false,
+      "value": {
+        "id": "example.docs-fixture:default",
+        "extension_ids": [
+          "example.docs-fixture"
+        ],
+        "source_ids": [
+          "example.docs-fixture:docs"
+        ],
+        "ranking_preset_id": "core-default",
+        "budget_class": "small",
+        "language": "ja",
+        "filters": {
+          "freshness_days": 1,
+          "max_results": 10
+        },
+        "grant_id": "synthetic"
+      }
+    },
+    {
+      "id": "bad-digest",
+      "record": "fileIndex",
+      "shape_valid": false,
+      "value": {
+        "files": [
+          {
+            "path": "profiles/default.json",
+            "size_bytes": 0,
+            "sha256": "bad"
+          }
+        ]
+      }
+    },
+    {
+      "id": "unknown-adapter",
+      "record": "source",
+      "shape_valid": true,
+      "semantic_expect": "DENIED",
+      "value": {
+        "source_id": "example.docs-fixture:docs",
+        "category": "docs",
+        "canonical_authority": "fixture.invalid",
+        "approved_adapter_id": "not-registered",
+        "allowed_data_class": "authorized-local",
+        "permission_status": "unknown",
+        "policy_ref": "example.docs-fixture:policy",
+        "license": "MIT",
+        "terms_ref": "fixtures/terms.txt",
+        "retrieval": "text-read",
+        "retention": {
+          "mode": "metadata-only",
+          "max_age_seconds": 3600
+        },
+        "disclosure": "operator-only",
+        "freshness": {
+          "max_age_seconds": 3600
+        },
+        "max_limits": {
+          "max_results": 10,
+          "max_bytes": 10240,
+          "timeout_ms": 2000
+        },
+        "transport_policy": "local-only"
+      }
+    },
+    {
+      "id": "unowned-source",
+      "record": "profile",
+      "shape_valid": true,
+      "semantic_expect": "DENIED",
+      "value": {
+        "id": "example.docs-fixture:default",
+        "extension_ids": [
+          "example.docs-fixture"
+        ],
+        "source_ids": [
+          "example.other:docs"
+        ],
+        "ranking_preset_id": "core-default",
+        "budget_class": "small",
+        "language": "ja",
+        "filters": {
+          "freshness_days": 1,
+          "max_results": 10
+        }
+      }
+    },
+    {
+      "id": "path-normalization-required",
+      "record": "fileIndex",
+      "shape_valid": true,
+      "semantic_expect": "DENIED",
+      "value": {
+        "files": [
+          {
+            "path": "../fixture",
+            "size_bytes": 0,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "undeclared-grant",
+      "record": "manifest",
+      "shape_valid": true,
+      "semantic_expect": "DENIED",
+      "value": {
+        "id": "example.docs-fixture",
+        "version": "0.1.0",
+        "schema_version": "0.1.0",
+        "contract_version": "0.1.0",
+        "core_range": "=0.0.0-fixture",
+        "license": "MIT",
+        "entry_kind": "declarative",
+        "capabilities": [
+          "profile.select"
+        ],
+        "required_grants": [
+          {
+            "capability": "provider.search",
+            "source_id": "example.docs-fixture:docs"
+          }
+        ],
+        "optional_grants": [],
+        "source_policy_ids": [
+          "example.docs-fixture:policy"
+        ],
+        "files_index_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publisher_identity": "fixture-only-unverified",
+        "dependencies": []
+      }
+    }
+  ]
+}

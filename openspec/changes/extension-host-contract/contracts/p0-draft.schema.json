@@ -1,0 +1,438 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SearchSpool P0 author data contract (draft, not installable)",
+  "description": "Structural validation only. Core semantic validation, trust, permission, digest and operator approval are independent gates. No production adapter or runtime is supplied.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/manifest"
+    },
+    {
+      "$ref": "#/$defs/fileIndex"
+    },
+    {
+      "$ref": "#/$defs/source"
+    },
+    {
+      "$ref": "#/$defs/profile"
+    }
+  ],
+  "$defs": {
+    "packageId": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 97,
+      "pattern": "^[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9-]{0,63}$"
+    },
+    "qualifiedId": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 162,
+      "pattern": "^[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9-]{0,63}:[a-z][a-z0-9-]{0,63}$"
+    },
+    "symbol": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "pattern": "^[a-z][a-z0-9._-]*$"
+    },
+    "digest": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "semver": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 80,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "capability": {
+      "enum": [
+        "source.declare",
+        "profile.select",
+        "provider.search",
+        "rank.preset"
+      ]
+    },
+    "grantRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "$ref": "#/$defs/capability"
+        },
+        "source_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/qualifiedId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "capability",
+        "source_id"
+      ]
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_results": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30000
+        }
+      },
+      "required": [
+        "max_results",
+        "max_bytes",
+        "timeout_ms"
+      ]
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/packageId"
+        },
+        "version": {
+          "$ref": "#/$defs/semver"
+        },
+        "schema_version": {
+          "const": "0.1.0"
+        },
+        "contract_version": {
+          "const": "0.1.0"
+        },
+        "core_range": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^=\\S+$"
+        },
+        "license": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "entry_kind": {
+          "const": "declarative"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/capability"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "required_grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/grantRequest"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "optional_grants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/grantRequest"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "source_policy_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/qualifiedId"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "files_index_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "publisher_identity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "dependencies": {
+          "type": "array",
+          "maxItems": 0
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "schema_version",
+        "contract_version",
+        "core_range",
+        "license",
+        "entry_kind",
+        "capabilities",
+        "required_grants",
+        "optional_grants",
+        "source_policy_ids",
+        "files_index_digest",
+        "publisher_identity",
+        "dependencies"
+      ]
+    },
+    "fileIndex": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 240,
+                "pattern": "^[a-zA-Z0-9._/-]+$"
+              },
+              "size_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1048576
+              },
+              "sha256": {
+                "$ref": "#/$defs/digest"
+              }
+            },
+            "required": [
+              "path",
+              "size_bytes",
+              "sha256"
+            ]
+          },
+          "maxItems": 256,
+          "minItems": 0,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "files"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "$ref": "#/$defs/qualifiedId"
+        },
+        "category": {
+          "enum": [
+            "general",
+            "docs",
+            "github",
+            "papers",
+            "packages",
+            "local",
+            "security-research"
+          ]
+        },
+        "canonical_authority": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253
+        },
+        "approved_adapter_id": {
+          "$ref": "#/$defs/symbol"
+        },
+        "allowed_data_class": {
+          "enum": [
+            "public",
+            "authorized-local"
+          ]
+        },
+        "permission_status": {
+          "const": "unknown"
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/qualifiedId"
+        },
+        "license": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "terms_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "retrieval": {
+          "enum": [
+            "metadata-only",
+            "text-read"
+          ]
+        },
+        "retention": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": [
+                "none",
+                "metadata-only",
+                "bounded-text"
+              ]
+            },
+            "max_age_seconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2592000
+            }
+          },
+          "required": [
+            "mode",
+            "max_age_seconds"
+          ]
+        },
+        "disclosure": {
+          "enum": [
+            "none",
+            "operator-only",
+            "permitted-metadata",
+            "permitted-text"
+          ]
+        },
+        "freshness": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_age_seconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2592000
+            }
+          },
+          "required": [
+            "max_age_seconds"
+          ]
+        },
+        "max_limits": {
+          "$ref": "#/$defs/limits"
+        },
+        "transport_policy": {
+          "enum": [
+            "core-default",
+            "local-only"
+          ]
+        }
+      },
+      "required": [
+        "source_id",
+        "category",
+        "canonical_authority",
+        "approved_adapter_id",
+        "allowed_data_class",
+        "permission_status",
+        "policy_ref",
+        "license",
+        "terms_ref",
+        "retrieval",
+        "retention",
+        "disclosure",
+        "freshness",
+        "max_limits",
+        "transport_policy"
+      ]
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/qualifiedId"
+        },
+        "extension_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packageId"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "source_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/qualifiedId"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "ranking_preset_id": {
+          "$ref": "#/$defs/symbol"
+        },
+        "budget_class": {
+          "enum": [
+            "small",
+            "standard"
+          ]
+        },
+        "language": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 35,
+          "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"
+        },
+        "filters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "freshness_days": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 30
+            },
+            "max_results": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "required": []
+        }
+      },
+      "required": [
+        "id",
+        "extension_ids",
+        "source_ids",
+        "ranking_preset_id",
+        "budget_class",
+        "language",
+        "filters"
+      ]
+    }
+  }
+}

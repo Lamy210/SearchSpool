@@ -61,6 +61,9 @@ enum Cmd {
         bigdb_mb: Option<u64>,
         #[arg(long = "task")]
         task: Option<String>,
+        /// Run FTS tokenizer comparison (trigram vs unicode61)
+        #[arg(long = "fts-compare")]
+        fts_compare: bool,
     },
     /// Environment/doctor checks (backends, cache, daemon, reachability)
     Doctor,
@@ -214,6 +217,7 @@ async fn main() -> anyhow::Result<()> {
             load_agents,
             bigdb_mb,
             task,
+            fts_compare,
         } => {
             // Isolated throwaway cache so bench never pollutes the real one.
             let mut cfg = cfg;
@@ -228,6 +232,7 @@ async fn main() -> anyhow::Result<()> {
                 load_agents,
                 bigdb_mb,
                 task.as_deref(),
+                fts_compare,
             )
             .await?;
         }

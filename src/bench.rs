@@ -976,6 +976,7 @@ async fn run_golden_eval(
     (overall, breakdown)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_bench(
     engine: std::sync::Arc<Engine>,
     live_search: Option<&str>,
@@ -984,8 +985,8 @@ pub async fn run_bench(
     load_agents: Option<usize>,
     bigdb_mb: Option<u64>,
     task_query: Option<&str>,
+    fts_compare: bool,
 ) -> anyhow::Result<()> {
-    let fts_compare = false; // FTS tokenizer comparison gated off by default
     println!("SearchSpool bench (offline sections deterministic; --golden/--load-agents/--task/--live-search hit the network)");
     println!("backends: {:?}", engine.backend_names());
 
@@ -1607,17 +1608,29 @@ pub async fn run_bench(
                 .collect::<Vec<_>>()
                 .join(" OR ")
         };
-        let run_u = |expr: &str, limit: usize| -> Vec<String> {
+        let mut u_errors = 0usize;
+        let run_u = |expr: &str, limit: usize, err_count: &mut usize| -> Vec<String> {
             let mut stmt = match u_conn.prepare("SELECT canonical FROM fts_u WHERE fts_u MATCH ?1 ORDER BY bm25(fts_u, 0.0, 2.0, 1.0) LIMIT ?2") {
                 Ok(s) => s,
-                Err(_) => return vec![],
+                Err(e) => {
+                    eprintln!("fts_compare WARN: unicode61 prepare failed for expr={:?}: {}", expr, e);
+                    *err_count += 1;
+                    return vec![];
+                }
             };
             let rows = stmt.query_map(rusqlite::params![expr, limit as i64], |r| {
                 r.get::<_, String>(0)
             });
             match rows {
                 Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
-                Err(_) => vec![],
+                Err(e) => {
+                    eprintln!(
+                        "fts_compare WARN: unicode61 query failed for expr={:?}: {}",
+                        expr, e
+                    );
+                    *err_count += 1;
+                    vec![]
+                }
             }
         };
         let cases: Vec<(&str, &str, Vec<&str>)> = vec![
@@ -1625,6 +1638,15 @@ pub async fn run_bench(
             ("ja-substring", "非同期ランタイム", vec!["非同期ランタイム"]),
             ("ja-word", "並行処理", vec!["並行処理"]),
         ];
+        // RAII guard for temp directory cleanup
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _dir_guard = TempDirGuard(dir.clone());
+
         for (label, query, terms) in &cases {
             // trigram (shipped, chunked)
             let (mut tt, mut th) = (Vec::new(), 0usize);
@@ -1640,26 +1662,32 @@ pub async fn run_bench(
             let (mut ut, mut uh) = (Vec::new(), 0usize);
             for _ in 0..9 {
                 let t0 = Instant::now();
-                let hits = run_u(&expr, 10);
+                let hits = run_u(&expr, 10, &mut u_errors);
                 ut.push(t0.elapsed().as_secs_f64() * 1000.0);
                 uh = hits.len();
             }
             ut.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            // naive decompress-scan (all terms as substrings)
-            let t0 = Instant::now();
-            let mut nh = 0usize;
-            for canon in fts_eng.cache().all_canonicals() {
-                if let Some(pg) = fts_eng.cache().get_page(&canon) {
-                    let hay = pg.text.to_lowercase();
-                    if terms.iter().all(|t| hay.contains(&t.to_lowercase())) {
-                        nh += 1;
+            // naive decompress-scan (all terms as substrings) — 9 runs for percentile comparability
+            let all_canonicals: Vec<String> = fts_eng.cache().all_canonicals();
+            let (mut nt, mut nh) = (Vec::new(), 0usize);
+            for _ in 0..9 {
+                let t0 = Instant::now();
+                let mut count = 0usize;
+                for canon in &all_canonicals {
+                    if let Some(pg) = fts_eng.cache().get_page(canon) {
+                        let hay = pg.text.to_lowercase();
+                        if terms.iter().all(|t| hay.contains(&t.to_lowercase())) {
+                            count += 1;
+                        }
                     }
                 }
+                nt.push(t0.elapsed().as_secs_f64() * 1000.0);
+                nh = count;
             }
-            let naive_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            nt.sort_by(|a, b| a.partial_cmp(b).unwrap());
             println!(
-                "fts_compare {} query={:?}: trigram_hits={} trigram_p50_ms={:.3} unicode61_hits={} unicode61_p50_ms={:.3} naive_hits={} naive_ms={:.3}",
-                label, query, th, tt[tt.len() / 2], uh, ut[ut.len() / 2], nh, naive_ms
+                "fts_compare {} query={:?}: trigram_hits={} trigram_p50_ms={:.3} trigram_p95_ms={:.3} unicode61_hits={} unicode61_p50_ms={:.3} unicode61_p95_ms={:.3} unicode61_errors={} naive_hits={} naive_p50_ms={:.3} naive_p95_ms={:.3}",
+                label, query, th, percentile(tt.clone(), 50.0), percentile(tt.clone(), 95.0), uh, percentile(ut.clone(), 50.0), percentile(ut.clone(), 95.0), u_errors, nh, percentile(nt.clone(), 50.0), percentile(nt.clone(), 95.0)
             );
         }
         println!(
@@ -1668,7 +1696,6 @@ pub async fn run_bench(
         );
         drop(u_conn);
         drop(fts_eng);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // 6f) Agent task simulation: search -> fetch top hit, measured vs raw fetch

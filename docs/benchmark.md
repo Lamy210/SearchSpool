@@ -314,17 +314,19 @@ chunked index, unicode61 whole-page rows in a temp DB, naive =
 decompress+substring scan):
 
 ```
-fts_compare en-words query="async runtime": trigram_hits=10 trigram_p50_ms=0.401 unicode61_hits=10 unicode61_p50_ms=0.139 naive_hits=30 naive_ms=2.445
-fts_compare ja-substring query="非同期ランタイム": trigram_hits=10 trigram_p50_ms=0.282 unicode61_hits=0 unicode61_p50_ms=0.036 naive_hits=30 naive_ms=2.236
-fts_compare ja-word query="並行処理": trigram_hits=10 trigram_p50_ms=0.130 unicode61_hits=0 unicode61_p50_ms=0.035 naive_hits=30 naive_ms=2.220
-fts_compare build: pages=600 trigram_build_ms=246.6 trigram_db_bytes=2924544 unicode61_build_ms=389.2 unicode61_db_bytes=1392640
+fts_compare en-words query="async runtime": trigram_hits=10 trigram_p50_ms=0.611 trigram_p95_ms=1.370 unicode61_hits=10 unicode61_p50_ms=0.133 unicode61_p95_ms=0.244 unicode61_errors=0 naive_hits=30 naive_p50_ms=1.845 naive_p95_ms=2.172
+fts_compare ja-substring query="非同期ランタイム": trigram_hits=10 trigram_p50_ms=0.455 trigram_p95_ms=0.685 unicode61_hits=0 unicode61_p50_ms=0.037 unicode61_p95_ms=0.069 unicode61_errors=0 naive_hits=30 naive_p50_ms=1.884 naive_p95_ms=1.910
+fts_compare ja-word query="並行処理": trigram_hits=10 trigram_p50_ms=0.217 trigram_p95_ms=0.292 unicode61_hits=0 unicode61_p50_ms=0.036 unicode61_p95_ms=0.055 unicode61_errors=0 naive_hits=30 naive_p50_ms=1.845 naive_p95_ms=2.140
+fts_compare build: pages=600 trigram_build_ms=258.2 trigram_db_bytes=2924544 unicode61_build_ms=359.3 unicode61_db_bytes=1392640 (trigram build includes page storage+zstd; unicode61 insert-only; db_bytes are whole-DB file sizes)
 ```
 
-Findings: unicode61 is faster per query where it works (EN), but
-returns ZERO hits for unspaced Japanese substring/word queries
-(whole sentences tokenize as single tokens) — disqualifying for ja.
-Trigram matches everywhere at ~2-3x unicode61 query cost. Naive scan
-is slowest per query here and unranked. Caveats: FTS hit counts are
+Findings: unicode61 is faster per query where it works (EN p50=0.133ms
+p95=0.244ms vs trigram p50=0.611ms p95=1.370ms), but returns ZERO hits
+for unspaced Japanese substring/word queries (whole sentences tokenize
+as single tokens) — disqualifying for ja. Trigram matches everywhere
+at ~3-5x unicode61 query cost. Naive scan is slowest per query here
+(p50~1.85ms p95~2.17ms) and unranked. All unicode61 error counts are 0
+(errors surfaced via WARN, none triggered). Caveats: FTS hit counts are
 LIMIT-10-capped OR-semantics while naive counts are uncapped
 AND-semantics (not comparable as recall); db_bytes compare a
 whole-cache DB (pages+zstd+FTS) against a temp FTS-only file; naive
